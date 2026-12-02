@@ -1,7 +1,7 @@
 # MiniAEC Neon 技术方案
 
 目标平台：Windows 11 x64（最低 `10.0.22621` / 22H2）
-技术栈：.NET 10、WPF Fluent 托盘（`H.NotifyIcon.Wpf`）、`NAudio.Wasapi`、WebRTC AEC3（`SoundFlow.Extensions.WebRtc.Apm`）
+技术栈：.NET 10、原生 Win32 托盘与右键菜单（`Shell_NotifyIconW` + `TrackPopupMenuEx`）、`NAudio.Wasapi`、WebRTC AEC3（`SoundFlow.Extensions.WebRtc.Apm`）
 
 ```text
 物理麦克风 + 物理播放回环 -> QPC 时间对齐 -> WebRTC AEC3 (48 kHz / mono / 10 ms) -> CABLE Input -> CABLE Output -> 会议或录音客户端
@@ -24,7 +24,7 @@
 | 层级 | 选型 | 职责与说明 |
 | --- | --- | --- |
 | 运行时与构建 | `.NET 10`（`net10.0-windows10.0.22621.0`，`win-x64`） | 通过 `mise` 全局管理 SDK；发布采用 Self-Contained 单文件独立分发 |
-| 托盘与现代菜单 | WPF（`<UseWPF>true</UseWPF>`、`ShutdownMode="OnExplicitShutdown"`）+ `.NET 10` Fluent 主题（`ThemeMode="System"` / `PresentationFramework.Fluent`）+ `H.NotifyIcon.Wpf` | 右键菜单与二级子菜单采用 Windows 11 原生 Fluent 圆角与浅/深色自适应样式，避免传统 WinForms `ContextMenuStrip` 或经典 Win32 菜单的老 Windows 观感 |
+| 托盘与原生菜单 | 纯原生 Win32 托盘（`Shell_NotifyIconW` / `NOTIFYICON_VERSION_4`）+ 原生弹出菜单（`CreatePopupMenu` / `TrackPopupMenuEx`）+ `uxtheme` 浅/深色自适应 + `PerMonitorV2` 清单 | 零 WPF/WinForms 窗口层开销；按任务栏真实 DPI 像素尺寸 1:1 加载浅/深色矢量渲染 ICO，右键菜单采用 Windows 11 原生系统菜单样式与圆角 |
 | WASAPI 与热插拔 | `NAudio.Wasapi`（底层 COM 封装）+ `[LibraryImport("avrt.dll")]` | 直接调用 `MMDeviceEnumerator`、`AudioClient`、`AudioCaptureClient`、`AudioRenderClient` 与 `IMMNotificationClient`，获取原始 QPC 时间戳与 `AudioClientBufferFlags`；音频线程注册 MMCSS `"Pro Audio"` 优先级 |
 | AEC3 引擎 | `SoundFlow.Extensions.WebRtc.Apm`（通过 `IEchoCanceller` 隔离） | NuGet 预编译 WebRTC APM，日常构建零 C++ 工具链；Phase 0 优先验证帧级直接调用能力与 48 kHz 纯 AEC3 效果，若遇接口或版本阻塞可无缝替换为预编译 5 函数 C-ABI DLL，不影响上层引擎与 UI |
 | 配置与测试 | `System.Text.Json` + `xUnit` | 配置原子写入 `%LocalAppData%\MiniAec\config.json`；核心音频与配置逻辑由单元测试覆盖 |
@@ -34,16 +34,23 @@
 ```text
 mini-aec-neon/
 ├─ MiniAec.slnx
+├─ assets/
+│  └─ speakerphone.svg                 # 矢量图标源
+├─ tools/
+│  └─ generate-icons.ps1               # 从 SVG 生成浅/深色 9 尺寸高清 ICO
 ├─ docs/
 │  └─ technical-plan.md
 ├─ src/
 │  └─ MiniAec/
 │     ├─ MiniAec.csproj
-│     ├─ App.xaml                      # ThemeMode="System" 与 Fluent 资源配置
-│     ├─ App.xaml.cs                   # 单实例 Mutex、无窗口启动与优雅退出
+│     ├─ app.manifest                  # PerMonitorV2 DPI 感知清单
+│     ├─ Program.cs                    # 单实例 Mutex 与原生消息循环入口
 │     ├─ AppConfig.cs                  # 版本化 JSON 配置读写、校验与原子替换
+│     ├─ Assets/
+│     │  ├─ icon.ico                   # 浅色任务栏深墨图标 (16..256 px)
+│     │  └─ tray-dark.ico              # 深色任务栏浅色图标 (16..256 px)
 │     ├─ Audio/
-│     │  ├─ DeviceCatalog.cs           # 物理设备 / VB-CABLE Pair 枚举、IMMNotificationClient、防环路校验
+│     │  ├─ DeviceCatalog.cs           # 物理设备 / VB-CABLE Pair 枚举、热插拔监听、防环路校验
 │     │  ├─ WasapiCaptureStream.cs     # 通用采集/回环流 (Event-driven + AutoConvertPcm + QPC + 10 ms 切帧)
 │     │  ├─ WasapiRenderStream.cs      # CABLE Input 渲染流 (Event-driven + AutoConvertPcm + 2 帧预填充)
 │     │  ├─ FrameRingQueue.cs          # 预分配固定容量环形队列 (cap=8，latest-wins，稳态零堆分配)
@@ -53,7 +60,11 @@ mini-aec-neon/
 │     │  ├─ AudioPipeline.cs           # 状态机、线程编排与 MMCSS 生命周期管理
 │     │  └─ Mmcss.cs                   # avrt.dll "Pro Audio" 线程优先级封装
 │     ├─ Tray/
-│     │  └─ TrayController.cs          # H.NotifyIcon.Wpf 托盘、Fluent ContextMenu、300 ms 防抖重连
+│     │  ├─ IcoFrameLoader.cs          # 按任务栏 DPI 精确提取 ICO 帧并创建 HICON
+│     │  ├─ NativeMenu.cs              # 原生 Win32 TrackPopupMenuEx 递归菜单构建与命令分发
+│     │  ├─ NativeTrayHost.cs          # 隐藏宿主窗口、Shell_NotifyIconW、DPI/主题热切换与消息泵
+│     │  ├─ StartupManager.cs          # 开机自启注册表管理
+│     │  └─ TrayController.cs          # 状态协调、300 ms 热插拔防抖与菜单结构生成
 │     └─ Diagnostics/
 │        └─ PipelineMetrics.cs         # Interlocked/Volatile 轻量运行指标（仅元数据）
 └─ tests/
@@ -98,11 +109,10 @@ mini-aec-neon/
 8. `Start with Windows`（可选开机自启）
 9. `Quit MiniAEC`
 
-### Win11 现代菜单视觉与行为保障
+### 原生托盘图标与 Win11 菜单保障
 
-- 在 `App.xaml` 配置 `ThemeMode="System"` 并显式合并应用级 Fluent 主题资源，确保托盘 `ContextMenu` 及其二级子菜单继承 Win11 浅/深色配色、圆角与悬停动效。
-- 弹出菜单前对宿主窗口或菜单关联句柄调用 `SetForegroundWindow`，确保点击桌面或其他窗口时菜单可靠收起。
-- 必要时在 Popup 的 `HwndSource` 挂载期间应用 `DwmSetWindowAttribute(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND)`，并实机核验二级子菜单圆角与阴影表现。
+- 应用清单声明 `PerMonitorV2` DPI 感知；生成包含 `16/20/24/32/40/48/64/128/256` 九档像素尺寸的浅/深色两套紧密裁剪 ICO，`NativeTrayHost` 通过 `GetDpiForWindow` + `GetSystemMetricsForDpi(SM_CXSMICON)` 与 `SystemUsesLightTheme` 精确提取 1:1 像素帧创建 `HICON`，杜绝缩放发虚。
+- 启动及 `WM_SETTINGCHANGE` 时通过 `uxtheme.dll`（`SetPreferredAppMode(AllowDark)` + `FlushMenuThemes`）同步系统浅/深色菜单主题；弹出前调用 `SetForegroundWindow` 并在 `TrackPopupMenuEx` 后投递 `WM_NULL`，保证点击外部即刻收起与子菜单稳定展开。
 
 ### 生命周期、热插拔与配置
 
@@ -130,7 +140,7 @@ mini-aec-neon/
 - **播放静默与恢复**：扬声器无播放时安静保持 `ONLINE` 且不损坏近端语音，恢复播放后正常消除回声。
 - **设备热插拔与默认设备切换**：300 ms 防抖后准确重建或干净进入离线/错误态，不发生静默换线。
 - **30 分钟长时运行**：内存与 Gen2 GC 稳定、无队列持续堆积或系统级时钟偏斜漂移。
-- **菜单视觉检查**：Windows 11 浅色与深色模式下托盘一级菜单及二级子菜单均呈现原生 Fluent 圆角风格。
+- **托盘与图标视觉检查**：Windows 11 浅色与深色任务栏下图标边缘锐利且对比度清晰，原生右键一级菜单及二级子菜单自适应系统浅/深色样式。
 
 ### 构建与发布命令
 
@@ -152,11 +162,10 @@ mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --s
 - **Phase 0：环境与关键技术点验证（`.temp/` 内完成）**
   1. 通过 `mise` 安装 `.NET 10 SDK`。
   2. 验证 `SoundFlow.Extensions.WebRtc.Apm` 的帧级 API 暴露方式、48 kHz 纯 AEC3 收敛效果，以及 Self-Contained 单文件下的原生 DLL 加载。
-  3. 验证 `NAudio.Wasapi` 对 `CABLE Input` 开启 `AutoConvertPcm` 的兼容性与延迟表现。
-  4. 验证 WPF `.NET 10` `ThemeMode="System"` + `H.NotifyIcon.Wpf` 在 Windows 11 浅/深色模式下的右键菜单与子菜单视觉效果。
+  3. 验证 `NAudio.Wasapi` 底层采集与渲染接口契约。
 - **Phase 1：核心音频引擎与单元测试**
-  实现 `Audio/` 全套管线组件、`AppConfig` 与 `tests/MiniAec.Tests/`，并通过合成回声与实机音频通路测试。
-- **Phase 2：无窗口托盘宿主与热插拔**
-  实现 `App.xaml`、`TrayController`、`IMMNotificationClient` 热插拔防抖重连、单实例 `Mutex` 与可选开机自启。
+  实现 `Audio/` 全套管线组件、`AppConfig` 与 `tests/MiniAec.Tests/`，并通过合成回声与管线测试。
+- **Phase 2：原生 Win32 托盘宿主与高清图标**
+  实现 `PerMonitorV2` 多尺寸浅/深色图标生成与 1:1 `HICON` 加载、`Shell_NotifyIconW` 托盘、`TrackPopupMenuEx` 原生菜单、`MMDeviceNotificationClient` 热插拔防抖重连、单实例 `Mutex` 与开机自启。
 - **Phase 3：实机端到端验收与 Self-Contained 发布配置**
-  复用原仓 `assets/speakerphone.svg` 生成的图标资源，完成实机验收矩阵与 `dotnet publish` 打包流程及精简 README。
+  完成 VB-CABLE 实机验收矩阵、`dotnet publish` 单文件打包流程及精简 README。

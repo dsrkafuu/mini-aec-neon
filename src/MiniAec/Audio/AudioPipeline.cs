@@ -1,0 +1,694 @@
+using System.Diagnostics;
+using MiniAec.Diagnostics;
+
+namespace MiniAec.Audio;
+
+public sealed record PipelineConfig(
+  ProcessingMode Mode,
+  string MicrophoneEndpointId,
+  string? RenderEndpointId,
+  string CableInputEndpointId,
+  string CableOutputEndpointId);
+
+public sealed class AudioPipeline : IDisposable
+{
+  private const int PacketScratchCapacity = 16_384;
+  private const int ThreadJoinTimeoutMs = 3_000;
+
+  private readonly Func<CaptureRole, string, IAudioCaptureSource> _captureFactory;
+  private readonly Func<string, IAudioRenderSink> _renderFactory;
+  private readonly Func<IEchoCanceller> _aecFactory;
+  private readonly object _lifecycleGate = new();
+
+  private CancellationTokenSource? _cts;
+  private FrameRingQueue? _micQueue;
+  private FrameRingQueue? _renderQueue;
+  private readonly List<Thread> _threads = [];
+  private int _terminalFailure;
+  private bool _disposed;
+
+  public PipelineMetrics Metrics { get; } = new();
+
+  public event Action<EngineState, string?>? StateChanged;
+
+  public AudioPipeline()
+    : this(
+      (role, endpointId) => new WasapiCaptureStream(role, endpointId),
+      cableInputId => new WasapiRenderStream(cableInputId),
+      () => new WebRtcEchoCanceller())
+  {
+  }
+
+  internal AudioPipeline(
+    Func<CaptureRole, string, IAudioCaptureSource> captureFactory,
+    Func<string, IAudioRenderSink> renderFactory,
+    Func<IEchoCanceller> aecFactory)
+  {
+    _captureFactory = captureFactory;
+    _renderFactory = renderFactory;
+    _aecFactory = aecFactory;
+  }
+
+  public bool Start(PipelineConfig config)
+  {
+    ArgumentNullException.ThrowIfNull(config);
+
+    lock (_lifecycleGate)
+    {
+      ObjectDisposedException.ThrowIf(_disposed, this);
+      StopCore(targetState: EngineState.Offline);
+
+      var configError = ValidateBasicConfig(config);
+      if (configError is not null)
+      {
+        Metrics.Reset();
+        SetState(EngineState.Error, configError);
+        return false;
+      }
+
+      Metrics.Reset();
+      Interlocked.Exchange(ref _terminalFailure, 0);
+      SetState(EngineState.Starting);
+
+      var cts = new CancellationTokenSource();
+      _cts = cts;
+
+      var micQueue = new FrameRingQueue();
+      _micQueue = micQueue;
+
+      if (config.Mode == ProcessingMode.Bypass)
+      {
+        return StartBypassLocked(config, cts, micQueue);
+      }
+
+      var renderQueue = new FrameRingQueue();
+      _renderQueue = renderQueue;
+      return StartAecLocked(config, cts, micQueue, renderQueue);
+    }
+  }
+
+  public void Stop()
+  {
+    lock (_lifecycleGate)
+    {
+      if (_disposed)
+      {
+        return;
+      }
+
+      StopCore(targetState: EngineState.Offline);
+    }
+  }
+
+  public void Dispose()
+  {
+    lock (_lifecycleGate)
+    {
+      if (_disposed)
+      {
+        return;
+      }
+
+      _disposed = true;
+      StopCore(targetState: EngineState.Offline);
+    }
+  }
+
+  private bool StartBypassLocked(PipelineConfig config, CancellationTokenSource cts, FrameRingQueue micQueue)
+  {
+    using var micReady = new ManualResetEventSlim(false);
+    using var outputReady = new ManualResetEventSlim(false);
+    Exception? micStartError = null;
+    Exception? outputStartError = null;
+
+    var micThread = SpawnWorker("MiniAec-Mic", () =>
+      CaptureLoop(
+        CaptureRole.Microphone,
+        config.MicrophoneEndpointId,
+        micQueue,
+        peerQueue: null,
+        micReady,
+        ex => micStartError = ex,
+        cts.Token));
+
+    var outputThread = SpawnWorker("MiniAec-Output", () =>
+      BypassOutputLoop(
+        config.CableInputEndpointId,
+        micQueue,
+        outputReady,
+        ex => outputStartError = ex,
+        cts.Token));
+
+    _threads.Add(micThread);
+    _threads.Add(outputThread);
+
+    if (!WaitForWorkers(
+      [(micReady, () => micStartError), (outputReady, () => outputStartError)],
+      out var startupError))
+    {
+      StopCore(targetState: EngineState.Error, error: startupError);
+      return false;
+    }
+
+    if (Volatile.Read(ref _terminalFailure) == 0)
+    {
+      SetState(EngineState.RunningBypass);
+    }
+
+    return Metrics.State == EngineState.RunningBypass;
+  }
+
+  private bool StartAecLocked(
+    PipelineConfig config,
+    CancellationTokenSource cts,
+    FrameRingQueue micQueue,
+    FrameRingQueue renderQueue)
+  {
+    using var micReady = new ManualResetEventSlim(false);
+    using var renderReady = new ManualResetEventSlim(false);
+    using var processReady = new ManualResetEventSlim(false);
+    Exception? micStartError = null;
+    Exception? renderStartError = null;
+    Exception? processStartError = null;
+
+    var micThread = SpawnWorker("MiniAec-Mic", () =>
+      CaptureLoop(
+        CaptureRole.Microphone,
+        config.MicrophoneEndpointId,
+        micQueue,
+        renderQueue,
+        micReady,
+        ex => micStartError = ex,
+        cts.Token));
+
+    var renderThread = SpawnWorker("MiniAec-Render", () =>
+      CaptureLoop(
+        CaptureRole.RenderLoopback,
+        config.RenderEndpointId!,
+        renderQueue,
+        micQueue,
+        renderReady,
+        ex => renderStartError = ex,
+        cts.Token));
+
+    var processThread = SpawnWorker("MiniAec-Process", () =>
+      AecProcessingLoop(
+        config.CableInputEndpointId,
+        micQueue,
+        renderQueue,
+        processReady,
+        ex => processStartError = ex,
+        cts.Token));
+
+    _threads.Add(micThread);
+    _threads.Add(renderThread);
+    _threads.Add(processThread);
+
+    if (!WaitForWorkers(
+      [
+        (micReady, () => micStartError),
+        (renderReady, () => renderStartError),
+        (processReady, () => processStartError)
+      ],
+      out var startupError))
+    {
+      StopCore(targetState: EngineState.Error, error: startupError);
+      return false;
+    }
+
+    if (Volatile.Read(ref _terminalFailure) == 0)
+    {
+      SetState(EngineState.RunningAec);
+    }
+
+    return Metrics.State is EngineState.RunningAec or EngineState.Degraded;
+  }
+
+  private void CaptureLoop(
+    CaptureRole role,
+    string endpointId,
+    FrameRingQueue targetQueue,
+    FrameRingQueue? peerQueue,
+    ManualResetEventSlim ready,
+    Action<Exception> setStartError,
+    CancellationToken ct)
+  {
+    using var mmcss = MmcssScope.Enter("Pro Audio");
+
+    IAudioCaptureSource source;
+    try
+    {
+      source = _captureFactory(role, endpointId);
+    }
+    catch (Exception ex)
+    {
+      setStartError(ex);
+      ready.Set();
+      targetQueue.Complete();
+      return;
+    }
+
+    ready.Set();
+    using (source)
+    {
+      var packetBuffer = new float[PacketScratchCapacity];
+      var accumulator = new FrameAccumulator();
+
+      try
+      {
+        while (!ct.IsCancellationRequested)
+        {
+          if (!source.TryReadPacket(packetBuffer, AudioConstants.CaptureWaitMs, out var meta))
+          {
+            continue;
+          }
+
+          var sanitized = accumulator.PushPacket(
+            packetBuffer,
+            meta,
+            (samples, qpc, pos, resetEpoch) =>
+            {
+              var (_, overflows) = targetQueue.Push(samples, qpc, pos, resetEpoch);
+              if (role == CaptureRole.Microphone)
+              {
+                Metrics.RecordMicFrame();
+                Metrics.SetMicQueueOverflows(overflows);
+              }
+              else
+              {
+                Metrics.RecordRenderFrame();
+                Metrics.SetRenderQueueOverflows(overflows);
+              }
+            });
+
+          if (role == CaptureRole.Microphone)
+          {
+            Metrics.RecordMicPacket(meta.DataDiscontinuity, meta.TimestampError, sanitized);
+          }
+          else
+          {
+            Metrics.RecordRenderPacket(meta.DataDiscontinuity, meta.TimestampError, sanitized);
+          }
+        }
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+      }
+      catch (Exception ex)
+      {
+        FailRun($"{role} failed: {ex.Message}", targetQueue, peerQueue);
+      }
+      finally
+      {
+        accumulator.Clear();
+        source.Stop();
+        targetQueue.Complete();
+      }
+    }
+  }
+
+  private void BypassOutputLoop(
+    string cableInputId,
+    FrameRingQueue micQueue,
+    ManualResetEventSlim ready,
+    Action<Exception> setStartError,
+    CancellationToken ct)
+  {
+    using var mmcss = MmcssScope.Enter("Pro Audio");
+
+    IAudioRenderSink sink;
+    try
+    {
+      sink = _renderFactory(cableInputId);
+    }
+    catch (Exception ex)
+    {
+      setStartError(ex);
+      ready.Set();
+      return;
+    }
+
+    ready.Set();
+    using (sink)
+    {
+      var frame = new float[AudioConstants.FrameSamples];
+      try
+      {
+        while (!ct.IsCancellationRequested)
+        {
+          var status = micQueue.Pop(AudioConstants.OutputWaitMs, frame, out _, out _, out _);
+          if (status == PopStatus.Timeout)
+          {
+            continue;
+          }
+
+          if (status == PopStatus.Completed)
+          {
+            break;
+          }
+
+          sink.WriteFrame(frame, ct, out var underrun);
+          Metrics.RecordOutputFrame(underrun);
+        }
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+      }
+      catch (Exception ex)
+      {
+        FailRun($"Output failed: {ex.Message}", micQueue, null);
+      }
+      finally
+      {
+        Array.Clear(frame);
+        sink.Stop();
+      }
+    }
+  }
+
+  private void AecProcessingLoop(
+    string cableInputId,
+    FrameRingQueue micQueue,
+    FrameRingQueue renderQueue,
+    ManualResetEventSlim ready,
+    Action<Exception> setStartError,
+    CancellationToken ct)
+  {
+    using var mmcss = MmcssScope.Enter("Pro Audio");
+
+    IAudioRenderSink sink;
+    IEchoCanceller aec;
+    try
+    {
+      sink = _renderFactory(cableInputId);
+      try
+      {
+        aec = _aecFactory();
+      }
+      catch
+      {
+        sink.Dispose();
+        throw;
+      }
+    }
+    catch (Exception ex)
+    {
+      setStartError(ex);
+      ready.Set();
+      return;
+    }
+
+    ready.Set();
+    using (sink)
+    using (aec)
+    {
+      var micFrame = new float[AudioConstants.FrameSamples];
+      var renderFrame = new float[AudioConstants.FrameSamples];
+      var outputFrame = new float[AudioConstants.FrameSamples];
+      var aligner = new FrameAligner();
+      TryDequeueRenderDelegate tryDequeueRender = renderQueue.TryPop;
+      var consecutiveAecFailures = 0;
+
+      try
+      {
+        while (!ct.IsCancellationRequested)
+        {
+          var status = micQueue.Pop(
+            AudioConstants.CaptureWaitMs,
+            micFrame,
+            out var micQpc,
+            out _,
+            out var micResetEpoch);
+          if (status == PopStatus.Timeout)
+          {
+            continue;
+          }
+
+          if (status == PopStatus.Completed)
+          {
+            break;
+          }
+
+          var aligned = aligner.SelectRenderFrame(
+            micQpc,
+            micResetEpoch,
+            renderFrame,
+            tryDequeueRender);
+          Metrics.RecordAlignment(aligned.Paired, aligned.StaleFramesDiscarded);
+
+          if (aligned.SkewExceeded)
+          {
+            FailRun(
+              "Render and microphone timestamps remained unpairable beyond the skew window.",
+              micQueue,
+              renderQueue);
+            break;
+          }
+
+          if (aligned.ResetAec)
+          {
+            Metrics.RecordAecRebuild(nonFinite: false);
+            try
+            {
+              aec.Reset();
+            }
+            catch (Exception ex)
+            {
+              FailRun($"Echo canceller reset failed: {ex.Message}", micQueue, renderQueue);
+              break;
+            }
+          }
+
+          if (aligned.Degraded)
+          {
+            SetState(EngineState.Degraded, "Render reference skew detected");
+          }
+          else if (aligned.Recovered && consecutiveAecFailures == 0)
+          {
+            SetState(EngineState.RunningAec);
+          }
+
+          var t0 = Stopwatch.GetTimestamp();
+          try
+          {
+            aec.Process(renderFrame, micFrame, outputFrame);
+            var nonFinite = false;
+            for (var i = 0; i < AudioConstants.FrameSamples; i++)
+            {
+              if (!float.IsFinite(outputFrame[i]))
+              {
+                nonFinite = true;
+                break;
+              }
+            }
+
+            if (nonFinite)
+            {
+              throw new InvalidOperationException("AEC produced a non-finite output sample.");
+            }
+
+            consecutiveAecFailures = 0;
+            var elapsedUs = ((Stopwatch.GetTimestamp() - t0) * 1_000_000L) / Stopwatch.Frequency;
+            Metrics.RecordAecProcessed(elapsedUs);
+            if (Metrics.State == EngineState.Degraded && !aligned.Degraded)
+            {
+              SetState(EngineState.RunningAec);
+            }
+          }
+          catch (Exception ex)
+          {
+            Array.Clear(outputFrame);
+            var isNonFinite = ex.Message.Contains("non-finite", StringComparison.OrdinalIgnoreCase);
+            SetState(EngineState.Degraded, ex.Message);
+            if (!TryResetAec(aec, ref consecutiveAecFailures, micQueue, renderQueue, isNonFinite))
+            {
+              break;
+            }
+          }
+
+          sink.WriteFrame(outputFrame, ct, out var underrun);
+          Metrics.RecordOutputFrame(underrun);
+        }
+      }
+      catch (OperationCanceledException) when (ct.IsCancellationRequested)
+      {
+      }
+      catch (Exception ex)
+      {
+        FailRun($"Output failed: {ex.Message}", micQueue, renderQueue);
+      }
+      finally
+      {
+        Array.Clear(micFrame);
+        Array.Clear(renderFrame);
+        Array.Clear(outputFrame);
+        aligner.Clear();
+        sink.Stop();
+      }
+    }
+  }
+
+  private bool TryResetAec(
+    IEchoCanceller aec,
+    ref int consecutiveFailures,
+    FrameRingQueue micQueue,
+    FrameRingQueue renderQueue,
+    bool nonFinite)
+  {
+    consecutiveFailures++;
+    Metrics.RecordAecRebuild(nonFinite);
+
+    if (consecutiveFailures >= AudioConstants.MaxConsecutiveAecFailures)
+    {
+      FailRun(
+        $"Echo canceller repeatedly failed ({consecutiveFailures} consecutive attempts).",
+        micQueue,
+        renderQueue);
+      return false;
+    }
+
+    try
+    {
+      aec.Reset();
+      return true;
+    }
+    catch (Exception ex)
+    {
+      FailRun($"Echo canceller reset failed: {ex.Message}", micQueue, renderQueue);
+      return false;
+    }
+  }
+
+  private void FailRun(string error, FrameRingQueue primaryQueue, FrameRingQueue? secondaryQueue)
+  {
+    if (Interlocked.CompareExchange(ref _terminalFailure, 1, 0) != 0)
+    {
+      return;
+    }
+
+    SetState(EngineState.Error, error);
+    try
+    {
+      _cts?.Cancel();
+    }
+    catch
+    {
+      // Ignore cancellation races.
+    }
+
+    primaryQueue.Fail();
+    secondaryQueue?.Fail();
+  }
+
+  private void StopCore(EngineState targetState, string? error = null)
+  {
+    try
+    {
+      _cts?.Cancel();
+    }
+    catch
+    {
+      // Ignore if already disposed.
+    }
+
+    _micQueue?.Complete();
+    _renderQueue?.Complete();
+
+    foreach (var thread in _threads)
+    {
+      if (thread.IsAlive)
+      {
+        thread.Join(ThreadJoinTimeoutMs);
+      }
+    }
+
+    _threads.Clear();
+    _micQueue?.Clear();
+    _renderQueue?.Clear();
+    _micQueue = null;
+    _renderQueue = null;
+    _cts?.Dispose();
+    _cts = null;
+
+    SetState(targetState, error);
+  }
+
+  private static bool WaitForWorkers(
+    (ManualResetEventSlim Event, Func<Exception?> GetError)[] workers,
+    out string errorMessage)
+  {
+    foreach (var (evt, getError) in workers)
+    {
+      if (!evt.Wait(AudioConstants.StartTimeoutMs))
+      {
+        errorMessage = "Audio worker timed out during startup.";
+        return false;
+      }
+
+      var err = getError();
+      if (err is not null)
+      {
+        errorMessage = err.Message;
+        return false;
+      }
+    }
+
+    errorMessage = string.Empty;
+    return true;
+  }
+
+  private static Thread SpawnWorker(string name, ThreadStart entry)
+  {
+    var thread = new Thread(entry)
+    {
+      Name = name,
+      IsBackground = true
+    };
+    thread.Start();
+    return thread;
+  }
+
+  private static string? ValidateBasicConfig(PipelineConfig config)
+  {
+    if (string.IsNullOrWhiteSpace(config.MicrophoneEndpointId))
+    {
+      return "A physical microphone endpoint ID is required.";
+    }
+
+    if (string.IsNullOrWhiteSpace(config.CableInputEndpointId) || string.IsNullOrWhiteSpace(config.CableOutputEndpointId))
+    {
+      return "Exact CABLE Input and CABLE Output endpoint IDs are required.";
+    }
+
+    if (string.Equals(config.MicrophoneEndpointId, config.CableOutputEndpointId, StringComparison.Ordinal))
+    {
+      return "CABLE Output cannot be selected as the physical microphone.";
+    }
+
+    if (config.Mode == ProcessingMode.Aec)
+    {
+      if (string.IsNullOrWhiteSpace(config.RenderEndpointId))
+      {
+        return "AEC mode requires a physical render endpoint ID.";
+      }
+
+      if (string.Equals(config.RenderEndpointId, config.CableInputEndpointId, StringComparison.Ordinal))
+      {
+        return "CABLE Input cannot be selected as the physical output reference.";
+      }
+    }
+
+    return null;
+  }
+
+  private void SetState(EngineState newState, string? error = null)
+  {
+    var prevState = Metrics.State;
+    var prevError = Metrics.LastError;
+    Metrics.SetState(newState, error);
+    if (prevState != newState || !string.Equals(prevError, error, StringComparison.Ordinal))
+    {
+      StateChanged?.Invoke(newState, error);
+    }
+  }
+}

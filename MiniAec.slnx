@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/MiniAec/MiniAec.csproj" />
+  <Project Path="tests/MiniAec.Tests/MiniAec.Tests.csproj" />
+</Solution>
