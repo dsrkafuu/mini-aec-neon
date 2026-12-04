@@ -52,4 +52,26 @@ public sealed class FrameRingQueueTests
     Assert.Equal(0, failQueue.Depth);
     Assert.Equal(PopStatus.Completed, failQueue.Pop(0, output, out _, out _, out _));
   }
+
+  [Fact]
+  public void StereoFrameQueuePreservesFullInterleavedFrame()
+  {
+    var queue = new FrameRingQueue(4, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
+    for (var i = 0; i < frame.Length; i++)
+    {
+      frame[i] = (i % 2 == 0) ? 0.25f : -0.5f;
+    }
+
+    queue.Push(frame, 100_000L, 480L, resetEpoch: false);
+
+    var output = new float[AudioConstants.RenderFrameSamples];
+    Assert.Equal(PopStatus.Frame, queue.Pop(0, output, out var qpc, out var pos, out _));
+    Assert.Equal(100_000L, qpc);
+    Assert.Equal(480L, pos);
+    Assert.Equal(0.25f, output[0]);
+    Assert.Equal(-0.5f, output[1]);
+    Assert.Equal(0.25f, output[AudioConstants.RenderFrameSamples - 2]);
+    Assert.Equal(-0.5f, output[AudioConstants.RenderFrameSamples - 1]);
+  }
 }

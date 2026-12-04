@@ -50,7 +50,7 @@ public sealed class AudioPipelineTests
     var aec = new FakeEchoCanceller(emitNonFiniteOnCalls: [2, 3, 4, 5]);
     var sink = new FakeRenderSink(targetFrames: 4);
     var micSource = new FakeCaptureSource(frameValue: 0.4f, qpcStep: 100_000L);
-    var renderSource = new FakeCaptureSource(frameValue: 0.6f, qpcStep: 100_000L);
+    var renderSource = new FakeCaptureSource(frameValue: 0.6f, qpcStep: 100_000L, channels: AudioConstants.RenderChannels);
 
     using var pipeline = new AudioPipeline(
       (role, _) => role == CaptureRole.Microphone ? micSource : renderSource,
@@ -82,7 +82,7 @@ public sealed class AudioPipelineTests
     Assert.All(written[2], s => Assert.Equal(0.0f, s));
   }
 
-  private sealed class FakeCaptureSource(float frameValue, long qpcStep) : IAudioCaptureSource
+  private sealed class FakeCaptureSource(float frameValue, long qpcStep, int channels = AudioConstants.Channels) : IAudioCaptureSource
   {
     private long _index;
     private volatile bool _stopped;
@@ -97,7 +97,7 @@ public sealed class AudioPipelineTests
 
       Thread.Sleep(2);
       var idx = Interlocked.Increment(ref _index) - 1;
-      destination[..AudioConstants.FrameSamples].Fill(frameValue);
+      destination[..(AudioConstants.FrameSamples * channels)].Fill(frameValue);
       metadata = new PacketMetadata(
         AudioConstants.FrameSamples,
         Silent: false,
@@ -160,6 +160,9 @@ public sealed class AudioPipelineTests
 
     public void Process(ReadOnlySpan<float> render, ReadOnlySpan<float> capture, Span<float> output)
     {
+      Assert.Equal(AudioConstants.RenderFrameSamples, render.Length);
+      Assert.Equal(AudioConstants.FrameSamples, capture.Length);
+
       _calls++;
       if (_badCalls.Contains(_calls))
       {

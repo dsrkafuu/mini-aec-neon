@@ -20,7 +20,7 @@
 
 ## 范围与边界
 
-- 纯 WebRTC 上游默认 AEC3（48 kHz / mono / 10 ms），关闭 NS、AGC、HPF 及其他语音增强。
+- 纯 WebRTC 上游默认 AEC3（48 kHz / 10 ms，单声道麦克风 + 立体声播放参考），关闭 NS、AGC、HPF 及其他语音增强。
 - 按 Windows 精确 Endpoint ID 绑定设备，区分「跟随系统默认」与「固定设备」。
 - 内置防回授环路校验（拒绝 `CABLE Output` 作为物理麦克风、拒绝 `CABLE Input` 作为播放参考）；端点失效或 Pair 缺失时停止管线并报错，不会静默切换其他设备。
 

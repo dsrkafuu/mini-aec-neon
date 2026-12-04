@@ -17,7 +17,8 @@ internal readonly record struct AlignResult(
 
 internal sealed class FrameAligner
 {
-  private readonly float[] _pendingSamples = new float[AudioConstants.FrameSamples];
+  private readonly int _frameSamples;
+  private readonly float[] _pendingSamples;
   private bool _hasPending;
   private long _pendingQpc;
   private long _pendingPos;
@@ -25,6 +26,13 @@ internal sealed class FrameAligner
   private int _consecutiveSkewMisses;
   private int _healthyFrames;
   private bool _isDegraded;
+
+  public FrameAligner(int frameSamples = AudioConstants.RenderFrameSamples)
+  {
+    ArgumentOutOfRangeException.ThrowIfLessThan(frameSamples, 1);
+    _frameSamples = frameSamples;
+    _pendingSamples = new float[frameSamples];
+  }
 
   public void Clear()
   {
@@ -105,30 +113,37 @@ internal sealed class FrameAligner
       }
 
       // Render frame is ahead of microphone timeline: emit silence without consuming pending frame.
-      renderOut[..AudioConstants.FrameSamples].Clear();
+      renderOut[.._frameSamples].Clear();
       _consecutiveSkewMisses++;
       _healthyFrames = 0;
-      _isDegraded = true;
+      if (_consecutiveSkewMisses >= AudioConstants.DegradedSkewMisses)
+      {
+        _isDegraded = true;
+      }
+
       var skewExceeded = _consecutiveSkewMisses >= AudioConstants.MaxConsecutiveSkewMisses;
       return new AlignResult(
         Paired: false,
         ResetAec: resetAec,
         SkewExceeded: skewExceeded,
-        Degraded: true,
+        Degraded: _isDegraded,
         Recovered: false,
         StaleFramesDiscarded: staleDiscarded,
         Delta100Ns: delta);
     }
 
     // No render frame available (idle/silent playback): emit silent reference without degrading.
-    renderOut[..AudioConstants.FrameSamples].Clear();
+    renderOut[.._frameSamples].Clear();
     _consecutiveSkewMisses = 0;
+    var recoveredFromIdle = _isDegraded;
+    _isDegraded = false;
+    _healthyFrames = 0;
     return new AlignResult(
       Paired: false,
       ResetAec: resetAec,
       SkewExceeded: false,
       Degraded: false,
-      Recovered: false,
+      Recovered: recoveredFromIdle,
       StaleFramesDiscarded: staleDiscarded,
       Delta100Ns: null);
   }

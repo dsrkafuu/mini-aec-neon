@@ -4,32 +4,75 @@ namespace MiniAec.Audio;
 
 public sealed class WebRtcEchoCanceller : IEchoCanceller
 {
-  private readonly StreamConfig _streamConfig = new(AudioConstants.SampleRateHz, AudioConstants.Channels);
-  private readonly float[][] _renderIn = [new float[AudioConstants.FrameSamples]];
-  private readonly float[][] _renderOut = [new float[AudioConstants.FrameSamples]];
+  private readonly int _renderChannels;
+  private readonly StreamConfig _renderStreamConfig;
+  private readonly StreamConfig _captureStreamConfig;
+  private readonly float[][] _renderIn;
+  private readonly float[][] _renderOut;
   private readonly float[][] _captureIn = [new float[AudioConstants.FrameSamples]];
   private readonly float[][] _captureOut = [new float[AudioConstants.FrameSamples]];
   private AudioProcessingModule _apm;
   private bool _disposed;
 
-  public WebRtcEchoCanceller()
+  public WebRtcEchoCanceller(int renderChannels = AudioConstants.RenderChannels)
   {
-    _apm = CreateModule();
+    if (renderChannels is not (1 or 2))
+    {
+      throw new ArgumentOutOfRangeException(nameof(renderChannels), "Render channels must be 1 or 2.");
+    }
+
+    _renderChannels = renderChannels;
+    _renderStreamConfig = new StreamConfig(AudioConstants.SampleRateHz, renderChannels);
+    _captureStreamConfig = new StreamConfig(AudioConstants.SampleRateHz, AudioConstants.Channels);
+    _renderIn = CreateChannelBuffers(renderChannels);
+    _renderOut = CreateChannelBuffers(renderChannels);
+    _apm = CreateModule(renderChannels);
   }
 
   public void Process(ReadOnlySpan<float> render, ReadOnlySpan<float> capture, Span<float> output)
   {
     ObjectDisposedException.ThrowIf(_disposed, this);
 
-    render[..AudioConstants.FrameSamples].CopyTo(_renderIn[0]);
-    var renderErr = _apm.ProcessReverseStream(_renderIn, _streamConfig, _streamConfig, _renderOut);
+    var requiredRenderSamples = AudioConstants.FrameSamples * _renderChannels;
+    if (render.Length < requiredRenderSamples)
+    {
+      throw new ArgumentException($"Render frame must contain at least {requiredRenderSamples} samples.", nameof(render));
+    }
+
+    if (capture.Length < AudioConstants.FrameSamples)
+    {
+      throw new ArgumentException($"Capture frame must contain at least {AudioConstants.FrameSamples} samples.", nameof(capture));
+    }
+
+    if (output.Length < AudioConstants.FrameSamples)
+    {
+      throw new ArgumentException($"Output frame must have capacity for at least {AudioConstants.FrameSamples} samples.", nameof(output));
+    }
+
+    if (_renderChannels == 1)
+    {
+      render[..AudioConstants.FrameSamples].CopyTo(_renderIn[0]);
+    }
+    else
+    {
+      var left = _renderIn[0];
+      var right = _renderIn[1];
+      for (var i = 0; i < AudioConstants.FrameSamples; i++)
+      {
+        var offset = i * 2;
+        left[i] = render[offset];
+        right[i] = render[offset + 1];
+      }
+    }
+
+    var renderErr = _apm.ProcessReverseStream(_renderIn, _renderStreamConfig, _renderStreamConfig, _renderOut);
     if (renderErr != ApmError.NoError)
     {
       throw new InvalidOperationException($"WebRTC render processing failed: {renderErr}");
     }
 
     capture[..AudioConstants.FrameSamples].CopyTo(_captureIn[0]);
-    var captureErr = _apm.ProcessStream(_captureIn, _streamConfig, _streamConfig, _captureOut);
+    var captureErr = _apm.ProcessStream(_captureIn, _captureStreamConfig, _captureStreamConfig, _captureOut);
     if (captureErr != ApmError.NoError)
     {
       throw new InvalidOperationException($"WebRTC capture processing failed: {captureErr}");
@@ -53,7 +96,7 @@ public sealed class WebRtcEchoCanceller : IEchoCanceller
     ObjectDisposedException.ThrowIf(_disposed, this);
 
     _apm.Dispose();
-    _apm = CreateModule();
+    _apm = CreateModule(_renderChannels);
   }
 
   public void Dispose()
@@ -65,10 +108,22 @@ public sealed class WebRtcEchoCanceller : IEchoCanceller
 
     _disposed = true;
     _apm.Dispose();
-    _streamConfig.Dispose();
+    _renderStreamConfig.Dispose();
+    _captureStreamConfig.Dispose();
   }
 
-  private static AudioProcessingModule CreateModule()
+  private static float[][] CreateChannelBuffers(int channels)
+  {
+    var buffers = new float[channels][];
+    for (var i = 0; i < channels; i++)
+    {
+      buffers[i] = new float[AudioConstants.FrameSamples];
+    }
+
+    return buffers;
+  }
+
+  private static AudioProcessingModule CreateModule(int renderChannels)
   {
     var apm = new AudioProcessingModule();
     try
@@ -87,7 +142,7 @@ public sealed class WebRtcEchoCanceller : IEchoCanceller
       config.SetPreAmplifier(enabled: false, fixedGainFactor: 1.0f);
       config.SetPipeline(
         maxInternalRate: AudioConstants.SampleRateHz,
-        multiChannelRender: false,
+        multiChannelRender: renderChannels > 1,
         multiChannelCapture: false,
         DownmixMethod.AverageChannels);
 

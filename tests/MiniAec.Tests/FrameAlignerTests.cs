@@ -6,34 +6,42 @@ namespace MiniAec.Tests;
 public sealed class FrameAlignerTests
 {
   [Fact]
-  public void PairsWithinFiveMsAndDiscardsStaleRenderFrames()
+  public void PairsWithinToleranceAndDiscardsStaleRenderFrames()
   {
-    var queue = new FrameRingQueue(8);
-    var frame = new float[AudioConstants.FrameSamples];
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
 
     Array.Fill(frame, 0.1f);
     queue.Push(frame, 900_000L, 0, false); // -100_000 -> stale (-10 ms)
     Array.Fill(frame, 0.2f);
-    queue.Push(frame, 960_000L, 480, false); // -40_000 -> within -5 ms tolerance
+    queue.Push(frame, 930_000L, 480, false); // -70_000 -> within ±8 ms tolerance
+    Array.Fill(frame, 0.3f);
+    queue.Push(frame, 1_160_000L, 960, false); // +60_000 relative to 1_100_000 -> pairs without degrading
 
-    var aligner = new FrameAligner();
-    var renderOut = new float[AudioConstants.FrameSamples];
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
     var result = aligner.SelectRenderFrame(1_000_000L, micResetEpoch: false, renderOut, queue.TryPop);
 
     Assert.True(result.Paired);
     Assert.False(result.Degraded);
     Assert.False(result.SkewExceeded);
     Assert.Equal(1, result.StaleFramesDiscarded);
-    Assert.Equal(-40_000L, result.Delta100Ns);
+    Assert.Equal(-70_000L, result.Delta100Ns);
     Assert.Equal(0.2f, renderOut[0]);
+
+    var aheadWithinTol = aligner.SelectRenderFrame(1_100_000L, micResetEpoch: false, renderOut, queue.TryPop);
+    Assert.True(aheadWithinTol.Paired);
+    Assert.False(aheadWithinTol.Degraded);
+    Assert.Equal(60_000L, aheadWithinTol.Delta100Ns);
+    Assert.Equal(0.3f, renderOut[0]);
   }
 
   [Fact]
   public void IdleLoopbackSilenceKeepsHealthyAndDoesNotDegrade()
   {
-    var queue = new FrameRingQueue(8);
-    var aligner = new FrameAligner();
-    var renderOut = new float[AudioConstants.FrameSamples];
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
     Array.Fill(renderOut, 0.9f);
 
     var result = aligner.SelectRenderFrame(1_000_000L, micResetEpoch: false, renderOut, queue.TryPop);
@@ -46,22 +54,50 @@ public sealed class FrameAlignerTests
   }
 
   [Fact]
+  public void SingleFrameClockDriftSlipDoesNotDegradeAndSnapsToCenter()
+  {
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
+    Array.Fill(frame, 0.4f);
+    queue.Push(frame, 1_085_000L, 0, false);
+    Array.Fill(frame, 0.5f);
+    queue.Push(frame, 1_185_000L, 480, false);
+
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
+
+    // +8.5 ms is beyond +8 ms tolerance: hold frame and emit silence, staying healthy on 1st miss
+    var slip = aligner.SelectRenderFrame(1_000_000L, micResetEpoch: false, renderOut, queue.TryPop);
+    Assert.False(slip.Paired);
+    Assert.False(slip.Degraded);
+    Assert.Equal(85_000L, slip.Delta100Ns);
+    Assert.All(renderOut, s => Assert.Equal(0.0f, s));
+
+    // Next mic frame is +10 ms -> delta becomes -1.5 ms, snapping back to center cleanly
+    var snapped = aligner.SelectRenderFrame(1_100_000L, micResetEpoch: false, renderOut, queue.TryPop);
+    Assert.True(snapped.Paired);
+    Assert.False(snapped.Degraded);
+    Assert.Equal(-15_000L, snapped.Delta100Ns);
+    Assert.Equal(0.4f, renderOut[0]);
+  }
+
+  [Fact]
   public void SustainedSkewDegradesFailsAtLimitAndRecoversWhenHealthy()
   {
-    var queue = new FrameRingQueue(8);
-    var frame = new float[AudioConstants.FrameSamples];
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
     Array.Fill(frame, 0.3f);
     const long targetQpc = 20_000_000L;
     queue.Push(frame, targetQpc, 0, false); // far ahead of mic
 
-    var aligner = new FrameAligner();
-    var renderOut = new float[AudioConstants.FrameSamples];
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
 
     for (var i = 0; i < AudioConstants.MaxConsecutiveSkewMisses - 1; i++)
     {
       var miss = aligner.SelectRenderFrame(1_000_000L + i * 100_000L, false, renderOut, queue.TryPop);
       Assert.False(miss.Paired);
-      Assert.True(miss.Degraded);
+      Assert.Equal(i >= AudioConstants.DegradedSkewMisses - 1, miss.Degraded);
       Assert.False(miss.SkewExceeded);
     }
 
@@ -84,9 +120,9 @@ public sealed class FrameAlignerTests
     Assert.True(tenth.Recovered);
 
     // Separate test for hitting SkewExceeded at MaxConsecutiveSkewMisses
-    var failQueue = new FrameRingQueue(8);
+    var failQueue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
     failQueue.Push(frame, 50_000_000L, 0, false);
-    var failAligner = new FrameAligner();
+    var failAligner = new FrameAligner(AudioConstants.RenderFrameSamples);
     for (var i = 0; i < AudioConstants.MaxConsecutiveSkewMisses - 1; i++)
     {
       var res = failAligner.SelectRenderFrame(1_000_000L + i * 100_000L, false, renderOut, failQueue.TryPop);
@@ -102,14 +138,40 @@ public sealed class FrameAlignerTests
   }
 
   [Fact]
+  public void IdleSilenceClearsDegradedState()
+  {
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
+    Array.Fill(frame, 0.25f);
+    queue.Push(frame, 1_500_000L, 0, false);
+
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
+
+    for (var i = 0; i < AudioConstants.DegradedSkewMisses; i++)
+    {
+      var miss = aligner.SelectRenderFrame(1_000_000L + i * 100_000L, false, renderOut, queue.TryPop);
+      Assert.Equal(i >= AudioConstants.DegradedSkewMisses - 1, miss.Degraded);
+    }
+
+    // Move mic timeline past the queued frame while loopback goes silent/empty
+    var idle = aligner.SelectRenderFrame(2_000_000L, false, renderOut, queue.TryPop);
+    Assert.False(idle.Paired);
+    Assert.False(idle.Degraded);
+    Assert.True(idle.Recovered);
+    Assert.Equal(1, idle.StaleFramesDiscarded);
+    Assert.Null(idle.Delta100Ns);
+  }
+
+  [Fact]
   public void EpochResetTriggersAecReset()
   {
-    var queue = new FrameRingQueue(8);
-    var frame = new float[AudioConstants.FrameSamples];
+    var queue = new FrameRingQueue(8, AudioConstants.RenderFrameSamples);
+    var frame = new float[AudioConstants.RenderFrameSamples];
     queue.Push(frame, 1_000_000L, 0, resetEpoch: true);
 
-    var aligner = new FrameAligner();
-    var renderOut = new float[AudioConstants.FrameSamples];
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
 
     var fromRender = aligner.SelectRenderFrame(1_000_000L, micResetEpoch: false, renderOut, queue.TryPop);
     Assert.True(fromRender.ResetAec);

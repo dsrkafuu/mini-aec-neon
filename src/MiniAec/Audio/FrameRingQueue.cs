@@ -16,16 +16,24 @@ internal delegate void FrameReadyHandler(
 
 internal sealed class FrameAccumulator
 {
-  private readonly float[] _samples = new float[AudioConstants.FrameSamples];
-  private int _len;
+  private readonly int _channels;
+  private readonly float[] _samples;
+  private int _frames;
   private long _frameQpc;
   private long _framePosition;
   private bool _resetEpoch;
 
+  public FrameAccumulator(int channels = AudioConstants.Channels)
+  {
+    ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
+    _channels = channels;
+    _samples = new float[AudioConstants.FrameSamples * channels];
+  }
+
   public void Clear()
   {
     Array.Clear(_samples);
-    _len = 0;
+    _frames = 0;
     _resetEpoch = false;
   }
 
@@ -37,55 +45,65 @@ internal sealed class FrameAccumulator
     if (metadata.DataDiscontinuity || metadata.TimestampError)
     {
       Clear();
-      _resetEpoch = true;
+      if (metadata.TimestampError)
+      {
+        _resetEpoch = true;
+      }
     }
 
     var sanitized = 0;
     var count = metadata.Silent
       ? metadata.Frames
-      : Math.Min(metadata.Frames, samples.Length);
+      : Math.Min(metadata.Frames, samples.Length / _channels);
 
-    for (var offset = 0; offset < count; offset++)
+    for (var frameOffset = 0; frameOffset < count; frameOffset++)
     {
-      if (_len == 0)
+      if (_frames == 0)
       {
-        _frameQpc = metadata.QpcTimestamp100Ns + SampleOffset100Ns(offset);
-        _framePosition = metadata.DevicePosition + offset;
+        _frameQpc = metadata.QpcTimestamp100Ns + SampleOffset100Ns(frameOffset);
+        _framePosition = metadata.DevicePosition + frameOffset;
       }
 
-      float finite;
-      if (metadata.Silent)
+      var srcBase = frameOffset * _channels;
+      var dstBase = _frames * _channels;
+      for (var ch = 0; ch < _channels; ch++)
       {
-        finite = 0.0f;
-      }
-      else
-      {
-        var raw = samples[offset];
-        if (float.IsFinite(raw))
+        float finite;
+        if (metadata.Silent)
         {
-          if (raw < -1.0f || raw > 1.0f)
-          {
-            sanitized++;
-            finite = Math.Clamp(raw, -1.0f, 1.0f);
-          }
-          else
-          {
-            finite = raw;
-          }
+          finite = 0.0f;
         }
         else
         {
-          sanitized++;
-          finite = 0.0f;
+          var raw = samples[srcBase + ch];
+          if (float.IsFinite(raw))
+          {
+            if (raw < -1.0f || raw > 1.0f)
+            {
+              sanitized++;
+              finite = Math.Clamp(raw, -1.0f, 1.0f);
+            }
+            else
+            {
+              finite = raw;
+            }
+          }
+          else
+          {
+            sanitized++;
+            finite = 0.0f;
+          }
         }
+
+        _samples[dstBase + ch] = finite;
       }
 
-      _samples[_len++] = finite;
-      if (_len == AudioConstants.FrameSamples)
+      _frames++;
+      if (_frames == AudioConstants.FrameSamples)
       {
         onFrame(_samples, _frameQpc, _framePosition, _resetEpoch);
         Array.Clear(_samples);
-        _len = 0;
+        _frames = 0;
         _resetEpoch = false;
       }
     }
@@ -109,15 +127,16 @@ internal enum PopStatus
 
 internal sealed class FrameRingQueue
 {
-  private sealed class Slot
+  private sealed class Slot(int frameSamples)
   {
-    public readonly float[] Samples = new float[AudioConstants.FrameSamples];
+    public readonly float[] Samples = new float[frameSamples];
     public long QpcTimestamp100Ns;
     public long DevicePosition;
     public bool ResetEpoch;
   }
 
   private readonly Slot[] _slots;
+  private readonly int _frameSamples;
   private readonly object _gate = new();
   private int _head;
   private int _count;
@@ -126,13 +145,18 @@ internal sealed class FrameRingQueue
   private long _overflows;
   private long _discarded;
 
-  public FrameRingQueue(int capacity = AudioConstants.RingQueueCapacity)
+  public FrameRingQueue(
+    int capacity = AudioConstants.RingQueueCapacity,
+    int frameSamples = AudioConstants.FrameSamples)
   {
     ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+    ArgumentOutOfRangeException.ThrowIfLessThan(frameSamples, 1);
+
+    _frameSamples = frameSamples;
     _slots = new Slot[capacity];
     for (var i = 0; i < capacity; i++)
     {
-      _slots[i] = new Slot();
+      _slots[i] = new Slot(frameSamples);
     }
   }
 
@@ -192,7 +216,7 @@ internal sealed class FrameRingQueue
 
       var tail = (_head + _count) % _slots.Length;
       var slot = _slots[tail];
-      samples[..AudioConstants.FrameSamples].CopyTo(slot.Samples);
+      samples[.._frameSamples].CopyTo(slot.Samples);
       slot.QpcTimestamp100Ns = qpcTimestamp100Ns;
       slot.DevicePosition = devicePosition;
       slot.ResetEpoch = resetEpoch;
@@ -293,7 +317,7 @@ internal sealed class FrameRingQueue
     out bool resetEpoch)
   {
     var slot = _slots[_head];
-    slot.Samples.AsSpan().CopyTo(destination);
+    slot.Samples.AsSpan().CopyTo(destination[.._frameSamples]);
     qpcTimestamp100Ns = slot.QpcTimestamp100Ns;
     devicePosition = slot.DevicePosition;
     resetEpoch = slot.ResetEpoch;

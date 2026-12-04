@@ -73,7 +73,7 @@ public sealed class AudioPipeline : IDisposable
       var cts = new CancellationTokenSource();
       _cts = cts;
 
-      var micQueue = new FrameRingQueue();
+      var micQueue = new FrameRingQueue(AudioConstants.RingQueueCapacity, AudioConstants.FrameSamples);
       _micQueue = micQueue;
 
       if (config.Mode == ProcessingMode.Bypass)
@@ -81,7 +81,7 @@ public sealed class AudioPipeline : IDisposable
         return StartBypassLocked(config, cts, micQueue);
       }
 
-      var renderQueue = new FrameRingQueue();
+      var renderQueue = new FrameRingQueue(AudioConstants.RingQueueCapacity, AudioConstants.RenderFrameSamples);
       _renderQueue = renderQueue;
       return StartAecLocked(config, cts, micQueue, renderQueue);
     }
@@ -252,7 +252,8 @@ public sealed class AudioPipeline : IDisposable
     using (source)
     {
       var packetBuffer = new float[PacketScratchCapacity];
-      var accumulator = new FrameAccumulator();
+      var accumulator = new FrameAccumulator(
+        role == CaptureRole.RenderLoopback ? AudioConstants.RenderChannels : AudioConstants.Channels);
 
       try
       {
@@ -403,9 +404,9 @@ public sealed class AudioPipeline : IDisposable
     using (aec)
     {
       var micFrame = new float[AudioConstants.FrameSamples];
-      var renderFrame = new float[AudioConstants.FrameSamples];
+      var renderFrame = new float[AudioConstants.RenderFrameSamples];
       var outputFrame = new float[AudioConstants.FrameSamples];
-      var aligner = new FrameAligner();
+      var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
       TryDequeueRenderDelegate tryDequeueRender = renderQueue.TryPop;
       var consecutiveAecFailures = 0;
 
