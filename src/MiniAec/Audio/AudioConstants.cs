@@ -17,7 +17,8 @@ internal static class AudioConstants
   public const int MaxConsecutiveSkewMisses = 50;
   public const int HealthyRecoveryFrames = 10;
   public const int MaxConsecutiveAecFailures = 3;
+  public const int MaxConsecutiveDenoiseFailures = 3;
   public const int CaptureWaitMs = 50;
   public const int OutputWaitMs = 100;
-  public const int StartTimeoutMs = 5_000;
+  public const int StartTimeoutMs = 10_000;
 }

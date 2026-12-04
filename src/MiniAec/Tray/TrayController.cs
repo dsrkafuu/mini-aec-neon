@@ -14,6 +14,7 @@ internal sealed class TrayController : IDisposable
 
   private DeviceInventory _inventory = new(null, null, [], [], []);
   private ProcessingMode _mode = ProcessingMode.Bypass;
+  private NoiseSuppressionMode _noiseSuppression = NoiseSuppressionMode.Off;
   private string? _microphoneId;
   private bool _microphoneFollowsDefault = true;
   private string? _renderId;
@@ -69,6 +70,7 @@ internal sealed class TrayController : IDisposable
       }
 
       _mode = loaded.Mode;
+      _noiseSuppression = loaded.NoiseSuppression;
       _microphoneId = loaded.MicrophoneEndpointId;
       _microphoneFollowsDefault = loaded.MicrophoneFollowsDefault;
       _renderId = loaded.RenderEndpointId;
@@ -156,7 +158,8 @@ internal sealed class TrayController : IDisposable
       _microphoneId!,
       _renderId,
       _cableInputId!,
-      _cableOutputId!);
+      _cableOutputId!,
+      _noiseSuppression);
     if (!forceRestart
       && Equals(_activeConfig, config)
       && _pipeline.Metrics.State is EngineState.RunningBypass or EngineState.RunningAec or EngineState.Degraded)
@@ -194,7 +197,8 @@ internal sealed class TrayController : IDisposable
       _renderId,
       _renderFollowsDefault,
       _cableInputId,
-      _cableOutputId);
+      _cableOutputId,
+      _noiseSuppression);
     try
     {
       _configStore.Save(config);
@@ -229,6 +233,10 @@ internal sealed class TrayController : IDisposable
           _mode = _mode == ProcessingMode.Aec ? ProcessingMode.Bypass : ProcessingMode.Aec;
           ApplyAndRefreshUi();
         }),
+      new TrayMenuItem(
+        "Noise Suppression",
+        Enabled: true,
+        SubItems: BuildNoiseSuppressionSubItems()),
       TrayMenuItem.Separator(),
       new TrayMenuItem(
         "Input Microphone",
@@ -253,6 +261,36 @@ internal sealed class TrayController : IDisposable
         Enabled: true,
         OnClick: () => _host.RequestExit())
     ];
+  }
+
+  private List<TrayMenuItem> BuildNoiseSuppressionSubItems() =>
+  [
+    new TrayMenuItem(
+      "Off",
+      Enabled: true,
+      Checked: _noiseSuppression == NoiseSuppressionMode.Off,
+      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Off)),
+    new TrayMenuItem(
+      "DPDFNet2 (48k, Balanced)",
+      Enabled: true,
+      Checked: _noiseSuppression == NoiseSuppressionMode.Dpdfnet2,
+      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Dpdfnet2)),
+    new TrayMenuItem(
+      "DPDFNet8 (48k, High Quality)",
+      Enabled: true,
+      Checked: _noiseSuppression == NoiseSuppressionMode.Dpdfnet8,
+      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Dpdfnet8))
+  ];
+
+  private void SetNoiseSuppression(NoiseSuppressionMode mode)
+  {
+    if (_noiseSuppression == mode)
+    {
+      return;
+    }
+
+    _noiseSuppression = mode;
+    ApplyAndRefreshUi();
   }
 
   private List<TrayMenuItem> BuildMicrophoneSubItems()
@@ -389,12 +427,25 @@ internal sealed class TrayController : IDisposable
   private void UpdateTooltip()
   {
     var label = GetStatusLabel();
-    var modeTag = _mode == ProcessingMode.Aec ? "AEC3" : "Bypass";
+    var modeTag = FormatModeTag();
     var detail = _pipeline.Metrics.LastError ?? _selectionError;
     var tooltip = string.IsNullOrWhiteSpace(detail)
       ? $"MiniAEC Neon - {label} ({modeTag})"
       : $"MiniAEC Neon - {label}: {detail}";
     _host.UpdateTooltip(tooltip);
+  }
+
+  private string FormatModeTag()
+  {
+    var baseMode = _mode == ProcessingMode.Aec ? "AEC3" : "Bypass";
+    var nsTag = _noiseSuppression switch
+    {
+      NoiseSuppressionMode.Dpdfnet2 => "DPDFNet2",
+      NoiseSuppressionMode.Dpdfnet8 => "DPDFNet8",
+      _ => null
+    };
+
+    return nsTag is null ? baseMode : $"{baseMode} + {nsTag}";
   }
 
   private void OnDevicesChanged() =>

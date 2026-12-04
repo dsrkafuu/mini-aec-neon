@@ -16,6 +16,8 @@
   <ItemGroup>
     <EmbeddedResource Include="Assets\icon.ico" LogicalName="MiniAec.Assets.icon.ico" />
     <EmbeddedResource Include="Assets\tray-dark.ico" LogicalName="MiniAec.Assets.tray-dark.ico" />
+    <EmbeddedResource Include="Models\dpdfnet2_48khz_hr.onnx" LogicalName="MiniAec.Models.dpdfnet2_48khz_hr.onnx" />
+    <EmbeddedResource Include="Models\dpdfnet8_48khz_hr.onnx" LogicalName="MiniAec.Models.dpdfnet8_48khz_hr.onnx" />
   </ItemGroup>
 
   <ItemGroup>
@@ -24,6 +26,7 @@
 
   <ItemGroup>
     <PackageReference Include="NAudio.Wasapi" Version="3.3.0" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.3" />
     <PackageReference Include="SoundFlow.Extensions.WebRtc.Apm" Version="1.4.2" />
   </ItemGroup>
 

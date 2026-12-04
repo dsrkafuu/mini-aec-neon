@@ -72,6 +72,44 @@ public sealed class AppConfigStoreTests : IDisposable
     Assert.Throws<JsonException>(() => store.Load());
   }
 
+  [Fact]
+  public void LoadsLegacyConfigWithoutNoiseSuppressionAsOffAndRoundTripsModes()
+  {
+    var path = Path.Combine(_tempRoot, "config.json");
+    var store = new AppConfigStore(path);
+    Directory.CreateDirectory(_tempRoot);
+
+    File.WriteAllText(
+      path,
+      """
+      {
+        "version": 1,
+        "mode": "Aec",
+        "microphoneEndpointId": "mic-1",
+        "microphoneFollowsDefault": true,
+        "renderEndpointId": "render-1",
+        "renderFollowsDefault": false,
+        "cableInputEndpointId": "in-1",
+        "cableOutputEndpointId": "out-1"
+      }
+      """);
+
+    var loaded = store.Load();
+    Assert.NotNull(loaded);
+    Assert.Equal(NoiseSuppressionMode.Off, loaded.NoiseSuppression);
+
+    var dpdf2 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet2 };
+    store.Save(dpdf2);
+    Assert.Equal(dpdf2, store.Load());
+
+    var dpdf8 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet8 };
+    store.Save(dpdf8);
+    Assert.Equal(dpdf8, store.Load());
+
+    var badNs = loaded with { NoiseSuppression = (NoiseSuppressionMode)99 };
+    Assert.Throws<InvalidDataException>(() => store.Save(badNs));
+  }
+
   public void Dispose()
   {
     if (Directory.Exists(_tempRoot))

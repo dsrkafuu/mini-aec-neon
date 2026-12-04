@@ -10,6 +10,13 @@ public enum ProcessingMode
   Aec
 }
 
+public enum NoiseSuppressionMode
+{
+  Off,
+  Dpdfnet2,
+  Dpdfnet8
+}
+
 public sealed record AppConfig(
   int Version,
   ProcessingMode Mode,
@@ -18,7 +25,8 @@ public sealed record AppConfig(
   string? RenderEndpointId,
   bool RenderFollowsDefault,
   string CableInputEndpointId,
-  string CableOutputEndpointId)
+  string CableOutputEndpointId,
+  NoiseSuppressionMode NoiseSuppression = NoiseSuppressionMode.Off)
 {
   public const int CurrentVersion = 1;
 
@@ -27,6 +35,16 @@ public sealed record AppConfig(
     if (Version != CurrentVersion)
     {
       throw new InvalidDataException($"Unsupported configuration version: {Version}");
+    }
+
+    if (!Enum.IsDefined(Mode))
+    {
+      throw new InvalidDataException($"Unsupported processing mode: {Mode}");
+    }
+
+    if (!Enum.IsDefined(NoiseSuppression))
+    {
+      throw new InvalidDataException($"Unsupported noise suppression mode: {NoiseSuppression}");
     }
 
     if (string.IsNullOrWhiteSpace(MicrophoneEndpointId))

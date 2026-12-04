@@ -8,7 +8,8 @@ public sealed record PipelineConfig(
   string MicrophoneEndpointId,
   string? RenderEndpointId,
   string CableInputEndpointId,
-  string CableOutputEndpointId);
+  string CableOutputEndpointId,
+  NoiseSuppressionMode NoiseSuppression = NoiseSuppressionMode.Off);
 
 public sealed class AudioPipeline : IDisposable
 {
@@ -18,6 +19,7 @@ public sealed class AudioPipeline : IDisposable
   private readonly Func<CaptureRole, string, IAudioCaptureSource> _captureFactory;
   private readonly Func<string, IAudioRenderSink> _renderFactory;
   private readonly Func<IEchoCanceller> _aecFactory;
+  private readonly Func<NoiseSuppressionMode, INoiseSuppressor> _noiseSuppressorFactory;
   private readonly object _lifecycleGate = new();
 
   private CancellationTokenSource? _cts;
@@ -35,18 +37,21 @@ public sealed class AudioPipeline : IDisposable
     : this(
       (role, endpointId) => new WasapiCaptureStream(role, endpointId),
       cableInputId => new WasapiRenderStream(cableInputId),
-      () => new WebRtcEchoCanceller())
+      () => new WebRtcEchoCanceller(),
+      mode => DpdfnetNoiseSuppressor.Create(mode))
   {
   }
 
   internal AudioPipeline(
     Func<CaptureRole, string, IAudioCaptureSource> captureFactory,
     Func<string, IAudioRenderSink> renderFactory,
-    Func<IEchoCanceller> aecFactory)
+    Func<IEchoCanceller> aecFactory,
+    Func<NoiseSuppressionMode, INoiseSuppressor>? noiseSuppressorFactory = null)
   {
     _captureFactory = captureFactory;
     _renderFactory = renderFactory;
     _aecFactory = aecFactory;
+    _noiseSuppressorFactory = noiseSuppressorFactory ?? (mode => DpdfnetNoiseSuppressor.Create(mode));
   }
 
   public bool Start(PipelineConfig config)
@@ -134,6 +139,7 @@ public sealed class AudioPipeline : IDisposable
     var outputThread = SpawnWorker("MiniAec-Output", () =>
       BypassOutputLoop(
         config.CableInputEndpointId,
+        config.NoiseSuppression,
         micQueue,
         outputReady,
         ex => outputStartError = ex,
@@ -155,7 +161,7 @@ public sealed class AudioPipeline : IDisposable
       SetState(EngineState.RunningBypass);
     }
 
-    return Metrics.State == EngineState.RunningBypass;
+    return Metrics.State is EngineState.RunningBypass or EngineState.Degraded;
   }
 
   private bool StartAecLocked(
@@ -194,6 +200,7 @@ public sealed class AudioPipeline : IDisposable
     var processThread = SpawnWorker("MiniAec-Process", () =>
       AecProcessingLoop(
         config.CableInputEndpointId,
+        config.NoiseSuppression,
         micQueue,
         renderQueue,
         processReady,
@@ -310,6 +317,7 @@ public sealed class AudioPipeline : IDisposable
 
   private void BypassOutputLoop(
     string cableInputId,
+    NoiseSuppressionMode noiseSuppression,
     FrameRingQueue micQueue,
     ManualResetEventSlim ready,
     Action<Exception> setStartError,
@@ -318,9 +326,19 @@ public sealed class AudioPipeline : IDisposable
     using var mmcss = MmcssScope.Enter("Pro Audio");
 
     IAudioRenderSink sink;
+    INoiseSuppressor? denoiser;
     try
     {
       sink = _renderFactory(cableInputId);
+      try
+      {
+        denoiser = CreateOptionalNoiseSuppressor(noiseSuppression);
+      }
+      catch
+      {
+        sink.Dispose();
+        throw;
+      }
     }
     catch (Exception ex)
     {
@@ -331,13 +349,17 @@ public sealed class AudioPipeline : IDisposable
 
     ready.Set();
     using (sink)
+    using (denoiser)
     {
       var frame = new float[AudioConstants.FrameSamples];
+      var denoisedFrame = denoiser is not null ? new float[AudioConstants.FrameSamples] : null;
+      var consecutiveDenoiseFailures = 0;
+
       try
       {
         while (!ct.IsCancellationRequested)
         {
-          var status = micQueue.Pop(AudioConstants.OutputWaitMs, frame, out _, out _, out _);
+          var status = micQueue.Pop(AudioConstants.OutputWaitMs, frame, out _, out _, out var micResetEpoch);
           if (status == PopStatus.Timeout)
           {
             continue;
@@ -348,8 +370,43 @@ public sealed class AudioPipeline : IDisposable
             break;
           }
 
-          sink.WriteFrame(frame, ct, out var underrun);
-          Metrics.RecordOutputFrame(underrun);
+          if (denoiser is not null)
+          {
+            if (micResetEpoch)
+            {
+              Metrics.RecordDenoiseRebuild(nonFinite: false);
+              try
+              {
+                denoiser.Reset();
+              }
+              catch (Exception ex)
+              {
+                FailRun($"Noise suppressor reset failed: {ex.Message}", micQueue, null);
+                break;
+              }
+            }
+
+            if (!TryRunDenoiser(
+              denoiser,
+              frame,
+              denoisedFrame!,
+              ref consecutiveDenoiseFailures,
+              normalState: EngineState.RunningBypass,
+              canRecover: true,
+              micQueue,
+              secondaryQueue: null))
+            {
+              break;
+            }
+
+            sink.WriteFrame(denoisedFrame!, ct, out var underrun);
+            Metrics.RecordOutputFrame(underrun);
+          }
+          else
+          {
+            sink.WriteFrame(frame, ct, out var underrun);
+            Metrics.RecordOutputFrame(underrun);
+          }
         }
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -362,6 +419,11 @@ public sealed class AudioPipeline : IDisposable
       finally
       {
         Array.Clear(frame);
+        if (denoisedFrame is not null)
+        {
+          Array.Clear(denoisedFrame);
+        }
+
         sink.Stop();
       }
     }
@@ -369,6 +431,7 @@ public sealed class AudioPipeline : IDisposable
 
   private void AecProcessingLoop(
     string cableInputId,
+    NoiseSuppressionMode noiseSuppression,
     FrameRingQueue micQueue,
     FrameRingQueue renderQueue,
     ManualResetEventSlim ready,
@@ -379,12 +442,22 @@ public sealed class AudioPipeline : IDisposable
 
     IAudioRenderSink sink;
     IEchoCanceller aec;
+    INoiseSuppressor? denoiser;
     try
     {
       sink = _renderFactory(cableInputId);
       try
       {
         aec = _aecFactory();
+        try
+        {
+          denoiser = CreateOptionalNoiseSuppressor(noiseSuppression);
+        }
+        catch
+        {
+          aec.Dispose();
+          throw;
+        }
       }
       catch
       {
@@ -402,13 +475,16 @@ public sealed class AudioPipeline : IDisposable
     ready.Set();
     using (sink)
     using (aec)
+    using (denoiser)
     {
       var micFrame = new float[AudioConstants.FrameSamples];
       var renderFrame = new float[AudioConstants.RenderFrameSamples];
       var outputFrame = new float[AudioConstants.FrameSamples];
+      var denoisedFrame = denoiser is not null ? new float[AudioConstants.FrameSamples] : null;
       var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
       TryDequeueRenderDelegate tryDequeueRender = renderQueue.TryPop;
       var consecutiveAecFailures = 0;
+      var consecutiveDenoiseFailures = 0;
 
       try
       {
@@ -458,17 +534,32 @@ public sealed class AudioPipeline : IDisposable
               FailRun($"Echo canceller reset failed: {ex.Message}", micQueue, renderQueue);
               break;
             }
+
+            if (denoiser is not null)
+            {
+              Metrics.RecordDenoiseRebuild(nonFinite: false);
+              try
+              {
+                denoiser.Reset();
+              }
+              catch (Exception ex)
+              {
+                FailRun($"Noise suppressor reset failed: {ex.Message}", micQueue, renderQueue);
+                break;
+              }
+            }
           }
 
           if (aligned.Degraded)
           {
             SetState(EngineState.Degraded, "Render reference skew detected");
           }
-          else if (aligned.Recovered && consecutiveAecFailures == 0)
+          else if (aligned.Recovered && consecutiveAecFailures == 0 && consecutiveDenoiseFailures == 0)
           {
             SetState(EngineState.RunningAec);
           }
 
+          var aecSucceeded = false;
           var t0 = Stopwatch.GetTimestamp();
           try
           {
@@ -489,9 +580,10 @@ public sealed class AudioPipeline : IDisposable
             }
 
             consecutiveAecFailures = 0;
+            aecSucceeded = true;
             var elapsedUs = ((Stopwatch.GetTimestamp() - t0) * 1_000_000L) / Stopwatch.Frequency;
             Metrics.RecordAecProcessed(elapsedUs);
-            if (Metrics.State == EngineState.Degraded && !aligned.Degraded)
+            if (denoiser is null && Metrics.State == EngineState.Degraded && !aligned.Degraded)
             {
               SetState(EngineState.RunningAec);
             }
@@ -507,8 +599,29 @@ public sealed class AudioPipeline : IDisposable
             }
           }
 
-          sink.WriteFrame(outputFrame, ct, out var underrun);
-          Metrics.RecordOutputFrame(underrun);
+          if (denoiser is not null && aecSucceeded)
+          {
+            if (!TryRunDenoiser(
+              denoiser,
+              outputFrame,
+              denoisedFrame!,
+              ref consecutiveDenoiseFailures,
+              normalState: EngineState.RunningAec,
+              canRecover: !aligned.Degraded && consecutiveAecFailures == 0,
+              micQueue,
+              renderQueue))
+            {
+              break;
+            }
+
+            sink.WriteFrame(denoisedFrame!, ct, out var underrun);
+            Metrics.RecordOutputFrame(underrun);
+          }
+          else
+          {
+            sink.WriteFrame(outputFrame, ct, out var underrun);
+            Metrics.RecordOutputFrame(underrun);
+          }
         }
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -523,9 +636,96 @@ public sealed class AudioPipeline : IDisposable
         Array.Clear(micFrame);
         Array.Clear(renderFrame);
         Array.Clear(outputFrame);
+        if (denoisedFrame is not null)
+        {
+          Array.Clear(denoisedFrame);
+        }
+
         aligner.Clear();
         sink.Stop();
       }
+    }
+  }
+
+  private INoiseSuppressor? CreateOptionalNoiseSuppressor(NoiseSuppressionMode mode) =>
+    mode == NoiseSuppressionMode.Off ? null : _noiseSuppressorFactory(mode);
+
+  private bool TryRunDenoiser(
+    INoiseSuppressor denoiser,
+    ReadOnlySpan<float> inputFrame,
+    float[] outputFrame,
+    ref int consecutiveFailures,
+    EngineState normalState,
+    bool canRecover,
+    FrameRingQueue primaryQueue,
+    FrameRingQueue? secondaryQueue)
+  {
+    var t0 = Stopwatch.GetTimestamp();
+    try
+    {
+      denoiser.Process(inputFrame, outputFrame);
+      var nonFinite = false;
+      for (var i = 0; i < AudioConstants.FrameSamples; i++)
+      {
+        if (!float.IsFinite(outputFrame[i]))
+        {
+          nonFinite = true;
+          break;
+        }
+      }
+
+      if (nonFinite)
+      {
+        throw new InvalidOperationException("Noise suppressor produced a non-finite output sample.");
+      }
+
+      consecutiveFailures = 0;
+      var elapsedUs = ((Stopwatch.GetTimestamp() - t0) * 1_000_000L) / Stopwatch.Frequency;
+      Metrics.RecordDenoiseProcessed(elapsedUs);
+      if (Metrics.State == EngineState.Degraded && canRecover)
+      {
+        SetState(normalState);
+      }
+
+      return true;
+    }
+    catch (Exception ex)
+    {
+      Array.Clear(outputFrame);
+      var isNonFinite = ex.Message.Contains("non-finite", StringComparison.OrdinalIgnoreCase);
+      SetState(EngineState.Degraded, ex.Message);
+      return TryResetDenoiser(denoiser, ref consecutiveFailures, primaryQueue, secondaryQueue, isNonFinite);
+    }
+  }
+
+  private bool TryResetDenoiser(
+    INoiseSuppressor denoiser,
+    ref int consecutiveFailures,
+    FrameRingQueue primaryQueue,
+    FrameRingQueue? secondaryQueue,
+    bool nonFinite)
+  {
+    consecutiveFailures++;
+    Metrics.RecordDenoiseRebuild(nonFinite);
+
+    if (consecutiveFailures >= AudioConstants.MaxConsecutiveDenoiseFailures)
+    {
+      FailRun(
+        $"Noise suppressor repeatedly failed ({consecutiveFailures} consecutive attempts).",
+        primaryQueue,
+        secondaryQueue);
+      return false;
+    }
+
+    try
+    {
+      denoiser.Reset();
+      return true;
+    }
+    catch (Exception ex)
+    {
+      FailRun($"Noise suppressor reset failed: {ex.Message}", primaryQueue, secondaryQueue);
+      return false;
     }
   }
 
@@ -664,6 +864,11 @@ public sealed class AudioPipeline : IDisposable
     if (string.Equals(config.MicrophoneEndpointId, config.CableOutputEndpointId, StringComparison.Ordinal))
     {
       return "CABLE Output cannot be selected as the physical microphone.";
+    }
+
+    if (!Enum.IsDefined(config.NoiseSuppression))
+    {
+      return $"Unsupported noise suppression mode: {config.NoiseSuppression}";
     }
 
     if (config.Mode == ProcessingMode.Aec)

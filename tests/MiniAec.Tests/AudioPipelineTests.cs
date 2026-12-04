@@ -82,6 +82,127 @@ public sealed class AudioPipelineTests
     Assert.All(written[2], s => Assert.Equal(0.0f, s));
   }
 
+  [Fact]
+  public void BypassModeWithNoiseSuppressionProcessesFramesAndFailsOnRepeatedNonFinite()
+  {
+    var openedRoles = new List<CaptureRole>();
+    var aecCreated = 0;
+    var requestedModes = new List<NoiseSuppressionMode>();
+    var denoiser = new FakeNoiseSuppressor(scale: 0.25f, emitNonFiniteOnCalls: [2, 3, 4]);
+    var sink = new FakeRenderSink(targetFrames: 3);
+    var micSource = new FakeCaptureSource(frameValue: 0.8f, qpcStep: 100_000L);
+
+    using var pipeline = new AudioPipeline(
+      (role, _) =>
+      {
+        openedRoles.Add(role);
+        return micSource;
+      },
+      _ => sink,
+      () =>
+      {
+        aecCreated++;
+        return new FakeEchoCanceller();
+      },
+      mode =>
+      {
+        requestedModes.Add(mode);
+        return denoiser;
+      });
+
+    var started = pipeline.Start(new PipelineConfig(
+      ProcessingMode.Bypass,
+      "mic-1",
+      null,
+      "cable-in",
+      "cable-out",
+      NoiseSuppressionMode.Dpdfnet2));
+
+    Assert.True(started);
+    Assert.True(SpinWait.SpinUntil(() => pipeline.Metrics.State == EngineState.Error, 3_000));
+
+    var snapshot = pipeline.Metrics.Snapshot();
+    Assert.Equal([CaptureRole.Microphone], openedRoles);
+    Assert.Equal(0, aecCreated);
+    Assert.Equal([NoiseSuppressionMode.Dpdfnet2], requestedModes);
+    Assert.Equal(1, snapshot.DenoiseProcessedFrames);
+    Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures, snapshot.DenoiseRebuilds);
+    Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures, snapshot.DenoiseNonFiniteOutputs);
+    Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures - 1, denoiser.ResetCount);
+
+    var written = sink.WrittenFrames;
+    Assert.True(written.Count >= 3);
+    Assert.All(written[0], s => Assert.Equal(0.2f, s, precision: 5));
+    Assert.All(written[1], s => Assert.Equal(0.0f, s));
+    Assert.All(written[2], s => Assert.Equal(0.0f, s));
+  }
+
+  [Fact]
+  public void AecModeRunsNoiseSuppressorAfterAecAndSkipsFactoryWhenOff()
+  {
+    var factoryCalls = 0;
+    var callOrder = new List<string>();
+    var sinkOff = new FakeRenderSink(targetFrames: 3);
+    var micOff = new FakeCaptureSource(frameValue: 0.4f, qpcStep: 100_000L);
+    var renderOff = new FakeCaptureSource(frameValue: 0.6f, qpcStep: 100_000L, channels: AudioConstants.RenderChannels);
+
+    using (var pipelineOff = new AudioPipeline(
+      (role, _) => role == CaptureRole.Microphone ? micOff : renderOff,
+      _ => sinkOff,
+      () => new FakeEchoCanceller(),
+      _ =>
+      {
+        factoryCalls++;
+        return new FakeNoiseSuppressor(scale: 0.5f);
+      }))
+    {
+      Assert.True(pipelineOff.Start(new PipelineConfig(
+        ProcessingMode.Aec,
+        "mic-1",
+        "render-1",
+        "cable-in",
+        "cable-out",
+        NoiseSuppressionMode.Off)));
+      Assert.True(sinkOff.WaitForTargetFrames(2_000));
+      Assert.Equal(0, factoryCalls);
+      Assert.Equal(0, pipelineOff.Metrics.Snapshot().DenoiseProcessedFrames);
+      pipelineOff.Stop();
+    }
+
+    var sinkOn = new FakeRenderSink(targetFrames: 3);
+    var micOn = new FakeCaptureSource(frameValue: 0.4f, qpcStep: 100_000L);
+    var renderOn = new FakeCaptureSource(frameValue: 0.6f, qpcStep: 100_000L, channels: AudioConstants.RenderChannels);
+    NoiseSuppressionMode? chosenMode = null;
+
+    using var pipelineOn = new AudioPipeline(
+      (role, _) => role == CaptureRole.Microphone ? micOn : renderOn,
+      _ => sinkOn,
+      () => new FakeEchoCanceller(onProcess: () => callOrder.Add("aec")),
+      mode =>
+      {
+        chosenMode = mode;
+        return new FakeNoiseSuppressor(scale: 0.25f, onProcess: () => callOrder.Add("ns"));
+      });
+
+    Assert.True(pipelineOn.Start(new PipelineConfig(
+      ProcessingMode.Aec,
+      "mic-1",
+      "render-1",
+      "cable-in",
+      "cable-out",
+      NoiseSuppressionMode.Dpdfnet8)));
+    Assert.True(sinkOn.WaitForTargetFrames(2_000));
+    pipelineOn.Stop();
+
+    Assert.Equal(NoiseSuppressionMode.Dpdfnet8, chosenMode);
+    Assert.True(callOrder.Count >= 2);
+    Assert.Equal("aec", callOrder[0]);
+    Assert.Equal("ns", callOrder[1]);
+    // 0.4f -> AEC (*0.5) = 0.2f -> NS (*0.25) = 0.05f
+    Assert.All(sinkOn.WrittenFrames.First(), s => Assert.Equal(0.05f, s, precision: 5));
+    Assert.True(pipelineOn.Metrics.Snapshot().DenoiseProcessedFrames >= 3);
+  }
+
   private sealed class FakeCaptureSource(float frameValue, long qpcStep, int channels = AudioConstants.Channels) : IAudioCaptureSource
   {
     private long _index;
@@ -151,10 +272,17 @@ public sealed class AudioPipelineTests
     public void Dispose() => _targetReached.Dispose();
   }
 
-  private sealed class FakeEchoCanceller(params int[] emitNonFiniteOnCalls) : IEchoCanceller
+  private sealed class FakeEchoCanceller : IEchoCanceller
   {
-    private readonly HashSet<int> _badCalls = [.. emitNonFiniteOnCalls];
+    private readonly HashSet<int> _badCalls;
+    private readonly Action? _onProcess;
     private int _calls;
+
+    public FakeEchoCanceller(int[]? emitNonFiniteOnCalls = null, Action? onProcess = null)
+    {
+      _badCalls = emitNonFiniteOnCalls is null ? [] : [.. emitNonFiniteOnCalls];
+      _onProcess = onProcess;
+    }
 
     public int ResetCount { get; private set; }
 
@@ -163,6 +291,7 @@ public sealed class AudioPipelineTests
       Assert.Equal(AudioConstants.RenderFrameSamples, render.Length);
       Assert.Equal(AudioConstants.FrameSamples, capture.Length);
 
+      _onProcess?.Invoke();
       _calls++;
       if (_badCalls.Contains(_calls))
       {
@@ -173,6 +302,42 @@ public sealed class AudioPipelineTests
       for (var i = 0; i < AudioConstants.FrameSamples; i++)
       {
         output[i] = capture[i] * 0.5f;
+      }
+    }
+
+    public void Reset() => ResetCount++;
+
+    public void Dispose()
+    {
+    }
+  }
+
+  private sealed class FakeNoiseSuppressor(
+    float scale,
+    int[]? emitNonFiniteOnCalls = null,
+    Action? onProcess = null) : INoiseSuppressor
+  {
+    private readonly HashSet<int> _badCalls = emitNonFiniteOnCalls is null ? [] : [.. emitNonFiniteOnCalls];
+    private int _calls;
+
+    public int ResetCount { get; private set; }
+
+    public void Process(ReadOnlySpan<float> input, Span<float> output)
+    {
+      Assert.Equal(AudioConstants.FrameSamples, input.Length);
+      Assert.Equal(AudioConstants.FrameSamples, output.Length);
+
+      onProcess?.Invoke();
+      _calls++;
+      if (_badCalls.Contains(_calls))
+      {
+        output.Fill(float.NaN);
+        return;
+      }
+
+      for (var i = 0; i < AudioConstants.FrameSamples; i++)
+      {
+        output[i] = input[i] * scale;
       }
     }
 

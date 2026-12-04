@@ -28,10 +28,15 @@ public sealed record PipelineMetricsSnapshot(
   long AecProcessedFrames,
   long AecRebuilds,
   long AecNonFiniteOutputs,
+  long DenoiseProcessedFrames,
+  long DenoiseRebuilds,
+  long DenoiseNonFiniteOutputs,
   long OutputFrames,
   long OutputUnderruns,
   long LastProcessingUs,
-  long MaxProcessingUs);
+  long MaxProcessingUs,
+  long LastDenoiseUs,
+  long MaxDenoiseUs);
 
 public sealed class PipelineMetrics
 {
@@ -52,10 +57,15 @@ public sealed class PipelineMetrics
   private long _aecProcessedFrames;
   private long _aecRebuilds;
   private long _aecNonFiniteOutputs;
+  private long _denoiseProcessedFrames;
+  private long _denoiseRebuilds;
+  private long _denoiseNonFiniteOutputs;
   private long _outputFrames;
   private long _outputUnderruns;
   private long _lastProcessingUs;
   private long _maxProcessingUs;
+  private long _lastDenoiseUs;
+  private long _maxDenoiseUs;
 
   public EngineState State => (EngineState)Volatile.Read(ref _state);
 
@@ -80,10 +90,15 @@ public sealed class PipelineMetrics
     Interlocked.Exchange(ref _aecProcessedFrames, 0);
     Interlocked.Exchange(ref _aecRebuilds, 0);
     Interlocked.Exchange(ref _aecNonFiniteOutputs, 0);
+    Interlocked.Exchange(ref _denoiseProcessedFrames, 0);
+    Interlocked.Exchange(ref _denoiseRebuilds, 0);
+    Interlocked.Exchange(ref _denoiseNonFiniteOutputs, 0);
     Interlocked.Exchange(ref _outputFrames, 0);
     Interlocked.Exchange(ref _outputUnderruns, 0);
     Interlocked.Exchange(ref _lastProcessingUs, 0);
     Interlocked.Exchange(ref _maxProcessingUs, 0);
+    Interlocked.Exchange(ref _lastDenoiseUs, 0);
+    Interlocked.Exchange(ref _maxDenoiseUs, 0);
   }
 
   public void SetState(EngineState state, string? error = null)
@@ -157,6 +172,30 @@ public sealed class PipelineMetrics
     }
   }
 
+  public void RecordDenoiseProcessed(long processingUs)
+  {
+    Interlocked.Increment(ref _denoiseProcessedFrames);
+    Volatile.Write(ref _lastDenoiseUs, processingUs);
+
+    long observed;
+    while (processingUs > (observed = Volatile.Read(ref _maxDenoiseUs)))
+    {
+      if (Interlocked.CompareExchange(ref _maxDenoiseUs, processingUs, observed) == observed)
+      {
+        break;
+      }
+    }
+  }
+
+  public void RecordDenoiseRebuild(bool nonFinite)
+  {
+    Interlocked.Increment(ref _denoiseRebuilds);
+    if (nonFinite)
+    {
+      Interlocked.Increment(ref _denoiseNonFiniteOutputs);
+    }
+  }
+
   public void RecordOutputFrame(bool underrun)
   {
     Interlocked.Increment(ref _outputFrames);
@@ -184,8 +223,13 @@ public sealed class PipelineMetrics
     Interlocked.Read(ref _aecProcessedFrames),
     Interlocked.Read(ref _aecRebuilds),
     Interlocked.Read(ref _aecNonFiniteOutputs),
+    Interlocked.Read(ref _denoiseProcessedFrames),
+    Interlocked.Read(ref _denoiseRebuilds),
+    Interlocked.Read(ref _denoiseNonFiniteOutputs),
     Interlocked.Read(ref _outputFrames),
     Interlocked.Read(ref _outputUnderruns),
     Volatile.Read(ref _lastProcessingUs),
-    Volatile.Read(ref _maxProcessingUs));
+    Volatile.Read(ref _maxProcessingUs),
+    Volatile.Read(ref _lastDenoiseUs),
+    Volatile.Read(ref _maxDenoiseUs));
 }
