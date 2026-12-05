@@ -1,10 +1,19 @@
 using System.IO;
+using System.Runtime.InteropServices;
 using SherpaOnnx;
 
 namespace MiniAec.Audio;
 
 public sealed class DpdfnetNoiseSuppressor : INoiseSuppressor
 {
+  [StructLayout(LayoutKind.Sequential)]
+  private readonly struct NativeDenoisedAudio
+  {
+    public readonly nint Samples;
+    public readonly int NumSamples;
+    public readonly int SampleRate;
+  }
+
   private readonly OnlineSpeechDenoiser _denoiser;
   private readonly float[] _inputScratch = new float[AudioConstants.FrameSamples];
   private bool _disposed;
@@ -44,7 +53,8 @@ public sealed class DpdfnetNoiseSuppressor : INoiseSuppressor
       }
 
       // Warm up ONNX Runtime once during initialization so the first real audio frame does not stall.
-      _ = denoiser.Run(_inputScratch, AudioConstants.SampleRateHz);
+      var warmup = denoiser.Run(_inputScratch, AudioConstants.SampleRateHz);
+      warmup.Dispose();
       denoiser.Reset();
       _denoiser = denoiser;
     }
@@ -71,15 +81,48 @@ public sealed class DpdfnetNoiseSuppressor : INoiseSuppressor
 
     input[..AudioConstants.FrameSamples].CopyTo(_inputScratch);
     var denoised = _denoiser.Run(_inputScratch, AudioConstants.SampleRateHz);
-    var samples = denoised.Samples;
+    try
+    {
+      CopySamples(denoised, output);
+    }
+    finally
+    {
+      denoised.Dispose();
+    }
+  }
 
+  private static unsafe void CopySamples(DenoisedAudio denoised, Span<float> output)
+  {
+    var handle = denoised.Handle;
+    if (handle != 0)
+    {
+      var native = *(NativeDenoisedAudio*)handle;
+      if (native.SampleRate == AudioConstants.SampleRateHz && native.NumSamples >= 0)
+      {
+        if (native.NumSamples == 0 || native.Samples == 0)
+        {
+          // OnlineSpeechDenoiser primes STFT overlap on the first 10 ms frame after construction or Reset().
+          output[..AudioConstants.FrameSamples].Clear();
+          return;
+        }
+
+        CopyClamped(new ReadOnlySpan<float>((void*)native.Samples, native.NumSamples), output);
+        return;
+      }
+    }
+
+    var samples = denoised.Samples;
     if (samples is null || samples.Length == 0)
     {
-      // OnlineSpeechDenoiser primes STFT overlap on the first 10 ms frame after construction or Reset().
       output[..AudioConstants.FrameSamples].Clear();
       return;
     }
 
+    CopyClamped(samples, output);
+  }
+
+  private static void CopyClamped(ReadOnlySpan<float> samples, Span<float> output)
+  {
     var count = Math.Min(samples.Length, AudioConstants.FrameSamples);
     for (var i = 0; i < count; i++)
     {

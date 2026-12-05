@@ -71,6 +71,38 @@ public sealed class DpdfnetNoiseSuppressorTests : IDisposable
     }
   }
 
+  [Fact]
+  public void SteadyStateProcessingAvoidsPerFrameArrayAllocations()
+  {
+    using var denoiser = DpdfnetNoiseSuppressor.Create(NoiseSuppressionMode.Dpdfnet2, _tempRoot);
+    var input = new float[AudioConstants.FrameSamples];
+    var output = new float[AudioConstants.FrameSamples];
+    for (var i = 0; i < input.Length; i++)
+    {
+      input[i] = 0.2f * MathF.Sin(2.0f * MathF.PI * 440.0f * i / AudioConstants.SampleRateHz);
+    }
+
+    // Prime STFT and JIT on the current thread.
+    for (var i = 0; i < 5; i++)
+    {
+      denoiser.Process(input, output);
+    }
+
+    const int frames = 200;
+    var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+    for (var i = 0; i < frames; i++)
+    {
+      denoiser.Process(input, output);
+    }
+    var allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+    var bytesPerFrame = (double)(allocAfter - allocBefore) / frames;
+    Assert.True(
+      bytesPerFrame < 256.0,
+      $"Expected minimal steady-state managed allocations per frame, but observed {bytesPerFrame:F1} bytes/frame.");
+    Assert.All(output, s => Assert.True(float.IsFinite(s) && s >= -1.0f && s <= 1.0f));
+  }
+
   public void Dispose()
   {
     if (Directory.Exists(_tempRoot))
