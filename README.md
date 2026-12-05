@@ -43,3 +43,4 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.p
 ## 技术文档
 
 - [技术方案](docs/technical-plan.md)
+- [更新日志](CHANGELOG.md)
