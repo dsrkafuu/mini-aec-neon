@@ -26,6 +26,10 @@ public static class DeviceCatalog
     !string.IsNullOrWhiteSpace(deviceFriendlyName) &&
     deviceFriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase);
 
+  private static bool IsMultiChannelEndpoint(string? friendlyName) =>
+    !string.IsNullOrWhiteSpace(friendlyName) &&
+    friendlyName.Contains("16ch", StringComparison.OrdinalIgnoreCase);
+
   public static IReadOnlyList<VbCablePair> PairVbCableEndpoints(
     IEnumerable<AudioEndpointInfo> renderEndpoints,
     IEnumerable<AudioEndpointInfo> captureEndpoints)
@@ -50,7 +54,8 @@ public static class DeviceCatalog
     }
 
     return pairs
-      .OrderBy(p => p.FamilyName, StringComparer.OrdinalIgnoreCase)
+      .OrderBy(p => IsMultiChannelEndpoint(p.Playback.FriendlyName) || IsMultiChannelEndpoint(p.Recording.FriendlyName) ? 1 : 0)
+      .ThenBy(p => p.FamilyName, StringComparer.OrdinalIgnoreCase)
       .ThenBy(p => p.Playback.FriendlyName, StringComparer.OrdinalIgnoreCase)
       .ThenBy(p => p.Playback.Id, StringComparer.Ordinal)
       .ThenBy(p => p.Recording.Id, StringComparer.Ordinal)

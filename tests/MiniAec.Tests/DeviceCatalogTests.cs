@@ -49,4 +49,18 @@ public sealed class DeviceCatalogTests
     Assert.NotNull(DeviceCatalog.ValidateSelection(inventory, ProcessingMode.Bypass, "missing-mic", null, "cable-in", "cable-out"));
     Assert.NotNull(DeviceCatalog.ValidateSelection(inventory, ProcessingMode.Bypass, "mic-1", null, "cable-in", "wrong-out"));
   }
+
+  [Fact]
+  public void PrioritizesStandardCableInputOver16chVariant()
+  {
+    var cableIn16 = new AudioEndpointInfo("cable-in-16", "CABLE In 16ch (VB-Audio Virtual Cable)", "VB-Audio Virtual Cable", true);
+    var cableInStd = new AudioEndpointInfo("cable-in-std", "CABLE Input (VB-Audio Virtual Cable)", "VB-Audio Virtual Cable", true);
+    var cableOut = new AudioEndpointInfo("cable-out", "CABLE Output (VB-Audio Virtual Cable)", "VB-Audio Virtual Cable", true);
+
+    var pairs = DeviceCatalog.PairVbCableEndpoints([cableIn16, cableInStd], [cableOut]);
+
+    Assert.Equal(2, pairs.Count);
+    Assert.Equal(cableInStd, pairs[0].Playback);
+    Assert.Equal(cableIn16, pairs[1].Playback);
+  }
 }
