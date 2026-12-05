@@ -1,46 +1,49 @@
 # MiniAEC Neon
 
-面向 Windows 11 x64 的原生系统托盘声学回声消除（AEC）工具，基于 .NET 10 实现。
+English | [简体中文](README.zh-CN.md)
+
+A native Windows 11 x64 system tray acoustic echo cancellation (AEC) utility built with .NET 10.
 
 ```text
-物理麦克风 + 物理播放回环 -> MiniAEC Neon (WebRTC AEC3 + 可选 DPDFNet2/8 48k 后级降噪) -> CABLE Input -> CABLE Output -> 录音或会议客户端
+Physical Microphone + Physical Playback Loopback -> MiniAEC Neon (WebRTC AEC3 + optional DPDFNet2/8 48 kHz post-denoise) -> CABLE Input -> CABLE Output -> Recording / Conferencing App
 ```
 
-## 使用前提
+## Prerequisites
 
-- Windows 11 x64（22H2 / Build 22621 及以上）。
-- 从 [VB-Audio 官方页面](https://vb-audio.com/Cable/) 自行安装并管理 VB-CABLE（MiniAEC 不捆绑、下载、安装或修改驱动，也不会发起系统重启）。
+- Windows 11 x64 (22H2 / Build 22621 or later).
+- Install and manage VB-CABLE from the [official VB-Audio website](https://vb-audio.com/Cable/) (MiniAEC does not bundle, download, install, or modify drivers, nor trigger system restarts).
 
-## 快速开始
+## Quick Start
 
-1. 安装官方 VB-CABLE 后启动 MiniAEC Neon。
-2. 右键系统托盘图标，在 `Input Microphone`、`Output Reference` 与 `VB-CABLE Pairs` 中确认设备（默认项和首个有效 Pair 会自动识别）。
-3. 勾选 `Enable AEC3` 开启回声消除（取消勾选即为 Bypass 直通），并可按需在 `Noise Suppression` 中独立开启 `DPDFNet2 (48k, Balanced)` 或 `DPDFNet8 (48k, High Quality)` 后级降噪，确认顶部状态显示 `Status: ONLINE`。
-4. 在录音或会议客户端中将输入设备设为 `CABLE Output`（建议关闭客户端自带回声消除以避免双重处理）。
+1. Install VB-CABLE and launch MiniAEC Neon.
+2. Right-click the system tray icon and confirm your devices under `Input Microphone`, `Output Reference`, and `VB-CABLE Pairs` (system defaults and the first valid pair are detected automatically).
+3. Check `Enable AEC3` to turn on echo cancellation (unchecking switches to raw Bypass and disables post-stage denoising). While AEC3 is enabled, choose `Off`, `DPDFNet2 (48k, Balanced)`, or `DPDFNet8 (48k, High Quality)` under `Noise Suppression`, and verify the top item shows `Status: ONLINE`.
+4. Select `CABLE Output` as the microphone input in your recording or conferencing app (turn off the app's built-in AEC to avoid double processing).
 
-## 范围与边界
+## Scope & Design
 
-- 上游默认 WebRTC AEC3（48 kHz / 10 ms，单声道麦克风 + 立体声播放参考，关闭 WebRTC 内置 NS/AGC/HPF），以及与 AEC3 独立开关的后级 48 kHz 神经降噪（`DPDFNet2` / `DPDFNet8`，关闭时零延迟零开销；模型内嵌于单文件应用并在首次启用时校验释放至 `%LocalAppData%\MiniAec\models\`）。
-- 按 Windows 精确 Endpoint ID 绑定设备，区分「跟随系统默认」与「固定设备」。
-- 内置防回授环路校验（拒绝 `CABLE Output` 作为物理麦克风、拒绝 `CABLE Input` 作为播放参考）；端点失效或 Pair 缺失时停止管线并报错，不会静默切换其他设备。
+- **Audio Processing**: Upstream default WebRTC AEC3 (48 kHz / 10 ms, mono microphone + stereo playback reference, with WebRTC built-in NS/AGC/HPF disabled) paired with AEC3-bound 48 kHz neural noise suppression (`DPDFNet2` / `DPDFNet8`). Denoising turns off with AEC3 and incurs zero latency or overhead when disabled; ONNX models are embedded in the single-file binary and extracted on first use with SHA-256 verification to `%LocalAppData%\MiniAec\models\`.
+- **Exact Device Binding**: Persists Windows endpoint IDs and distinguishes between following the system default and pinning a fixed device.
+- **Feedback-Loop & Fail-Safe Protection**: Rejects `CABLE Output` as the physical microphone and `CABLE Input` as the playback reference. Stops the pipeline and surfaces an error when an endpoint becomes unavailable or a VB-CABLE pair is missing, avoiding silent fallback to other devices.
+- **Diagnostic Logging**: Toggle `Diagnostic Logging` in the tray menu to sample process CPU, memory, GC, threads, handles, and pipeline stability metrics every 5 seconds alongside lifecycle and state-change events. Logs are written to `%LocalAppData%\MiniAec\logs\` with zero overhead when off and can be opened directly via `Open Log Folder`.
 
-## 开发与构建
+## Development & Build
 
-通过 `mise` 管理 `.NET 10 SDK`（如 `mise use -g dotnet@10`）：
+Manage `.NET 10 SDK` via `mise` (e.g. `mise use -g dotnet@10`):
 
 ```powershell
-# 编译与单元测试
+# Build and run unit tests
 mise exec -- dotnet build MiniAec.slnx
 mise exec -- dotnet test MiniAec.slnx
 
-# Self-Contained 单文件发布 (win-x64)
+# Publish self-contained single-file executable (win-x64)
 mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 
-# 从 SVG 重新生成浅/深色 9 尺寸高清托盘图标
+# Regenerate light/dark 9-size crisp tray icons from SVG
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.ps1
 ```
 
-## 技术文档
+## Documentation
 
-- [技术方案](docs/technical-plan.md)
-- [更新日志](CHANGELOG.md)
+- [Technical Plan](docs/technical-plan.md) ([简体中文](docs/technical-plan.zh-CN.md))
+- [Changelog](CHANGELOG.md) ([简体中文](CHANGELOG.zh-CN.md))

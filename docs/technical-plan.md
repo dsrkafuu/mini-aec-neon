@@ -1,171 +1,164 @@
-# MiniAEC Neon 技术方案
+# MiniAEC Neon Technical Plan
 
-目标平台：Windows 11 x64（最低 `10.0.22621` / 22H2）
-技术栈：.NET 10、原生 Win32 托盘与右键菜单（`Shell_NotifyIconW` + `TrackPopupMenuEx`）、`NAudio.Wasapi`、WebRTC AEC3（`SoundFlow.Extensions.WebRtc.Apm`）
+English | [简体中文](technical-plan.zh-CN.md)
+
+Target Platform: Windows 11 x64 (minimum `10.0.22621` / 22H2)
+Stack: .NET 10, native Win32 system tray and popup menus (`Shell_NotifyIconW` + `TrackPopupMenuEx`), `NAudio.Wasapi`, WebRTC AEC3 (`SoundFlow.Extensions.WebRtc.Apm`)
 
 ```text
-物理麦克风 + 物理播放回环 -> QPC 时间对齐 -> WebRTC AEC3 (48 kHz / mono / 10 ms) -> CABLE Input -> CABLE Output -> 会议或录音客户端
+Physical Microphone + Physical Playback Loopback -> QPC Time Alignment -> WebRTC AEC3 (48 kHz / mono / 10 ms) -> CABLE Input -> CABLE Output -> Conferencing / Recording App
 ```
 
-## 1. 项目定位与产品边界
+## 1. Product Positioning & Boundaries
 
-- **产品标识**：产品名为 `MiniAEC Neon`，解决方案与程序集标识统一使用 `MiniAec`。
-- **目标平台**：仅支持 Windows 11 x64（最低版本 `10.0.22621` / 22H2）。
-- **形态范围**：纯无窗口系统托盘应用与 `xUnit` 单元测试项目；不包含 CLI 调试子工具、独立设置窗口、WebView 或自研 Windows 音频驱动。
-- **信号处理边界**：只做声学回声消除（AEC3），显式关闭 NS、AGC、HPF 及其他语音增强。
-- **虚拟线缆边界**：复用用户从 [VB-Audio 官方来源](https://vb-audio.com/Cable/) 自行安装管理的 VB-CABLE；MiniAEC 写入 `CABLE Input`，会议与录音客户端读取 `CABLE Output`。
-- **核心安全约束**：
-  - **精确 Endpoint ID 绑定**：所有设备选择均持久化 Windows 精确 Endpoint ID，并区分「跟随 Windows 默认设备」与「固定指定设备」两种意图；友好名称仅用于菜单展示。
-  - **防回授环路**：拒绝将 `CABLE Output` 作为物理麦克风、拒绝将 `CABLE Input` 作为物理播放回环参考；通过设备接口元数据（`VB-Audio`）交叉识别合法的 VB-CABLE Pair。
-  - **故障安全**：端点失效、角色错误或 VB-CABLE Pair 缺失时，立即停止当前管线并呈现错误或离线状态；禁止静默切换到其他设备，也禁止在 AEC 故障时自动退回未处理麦克风。
+- **Identity**: Product name `MiniAEC Neon`; solution and assembly identifier `MiniAec`.
+- **Target OS**: Windows 11 x64 (`10.0.22621` / 22H2 and later).
+- **Application Form**: Windowless native system tray utility plus an `xUnit` test project. Excludes standalone settings windows, WebView shells, CLI sub-tools, and custom Windows audio drivers.
+- **Signal Processing Scope**: Pure upstream acoustic echo cancellation (WebRTC AEC3) with WebRTC built-in NS, AGC, and HPF explicitly disabled.
+- **Virtual Cable Boundary**: Reuses VB-CABLE installed and managed by the user from [VB-Audio](https://vb-audio.com/Cable/). MiniAEC writes to `CABLE Input`, and recording/conferencing apps read from `CABLE Output`.
+- **Core Safety Invariants**:
+  - **Exact Endpoint ID Binding**: All device choices persist exact Windows endpoint IDs and distinguish between following the Windows default device and pinning a specific device; friendly names are for menu display.
+  - **Feedback-Loop Prevention**: Rejects `CABLE Output` as the physical microphone and `CABLE Input` as the physical render loopback reference; identifies valid VB-CABLE pairs via `VB-Audio` interface metadata.
+  - **Fail-Safe Operation**: Stops the active pipeline and enters an error/offline state when an endpoint disappears, has an invalid role, or lacks a valid VB-CABLE pair. Prohibits silent switching to another device or falling back to unprocessed microphone audio on AEC failure.
 
-## 2. 技术栈选型
+## 2. Technology Stack
 
-| 层级 | 选型 | 职责与说明 |
+| Layer | Selection | Responsibility |
 | --- | --- | --- |
-| 运行时与构建 | `.NET 10`（`net10.0-windows10.0.22621.0`，`win-x64`） | 通过 `mise` 全局管理 SDK；发布采用 Self-Contained 单文件独立分发 |
-| 托盘与原生菜单 | 纯原生 Win32 托盘（`Shell_NotifyIconW` / `NOTIFYICON_VERSION_4`）+ 原生弹出菜单（`CreatePopupMenu` / `TrackPopupMenuEx`）+ `uxtheme` 浅/深色自适应 + `PerMonitorV2` 清单 | 零 WPF/WinForms 窗口层开销；按任务栏真实 DPI 像素尺寸 1:1 加载浅/深色矢量渲染 ICO，右键菜单采用 Windows 11 原生系统菜单样式与圆角 |
-| WASAPI 与热插拔 | `NAudio.Wasapi`（底层 COM 封装）+ `[LibraryImport("avrt.dll")]` | 直接调用 `MMDeviceEnumerator`、`AudioClient`、`AudioCaptureClient`、`AudioRenderClient` 与 `IMMNotificationClient`，获取原始 QPC 时间戳与 `AudioClientBufferFlags`；音频线程注册 MMCSS `"Pro Audio"` 优先级 |
-| AEC3 引擎 | `SoundFlow.Extensions.WebRtc.Apm`（通过 `IEchoCanceller` 隔离） | NuGet 预编译 WebRTC APM，日常构建零 C++ 工具链；Phase 0 优先验证帧级直接调用能力与 48 kHz 纯 AEC3 效果，若遇接口或版本阻塞可无缝替换为预编译 5 函数 C-ABI DLL，不影响上层引擎与 UI |
-| 配置与测试 | `System.Text.Json` + `xUnit` | 配置原子写入 `%LocalAppData%\MiniAec\config.json`；核心音频与配置逻辑由单元测试覆盖 |
+| Runtime & Build | `.NET 10` (`net10.0-windows10.0.22621.0`, `win-x64`) | SDK managed globally via `mise`; distributed as a self-contained single-file executable |
+| Tray & Native Menus | Pure Win32 tray (`Shell_NotifyIconW` / `NOTIFYICON_VERSION_4`) + native popup menus (`CreatePopupMenu` / `TrackPopupMenuEx`) + `uxtheme` light/dark theming + `PerMonitorV2` manifest | Zero WPF/WinForms overhead; loads 1:1 DPI-matched light/dark ICO frames with native Windows 11 rounded menu styling |
+| WASAPI & Hot-Plug | `NAudio.Wasapi` (low-level COM wrappers) + `[LibraryImport("avrt.dll")]` | Direct access to `MMDeviceEnumerator`, `AudioClient`, `AudioCaptureClient`, `AudioRenderClient`, and `IMMNotificationClient` for raw QPC timestamps and `AudioClientBufferFlags`; registers audio threads with MMCSS `"Pro Audio"` |
+| AEC3 Engine | `SoundFlow.Extensions.WebRtc.Apm` (isolated behind `IEchoCanceller`) | Precompiled NuGet WebRTC APM requiring zero C++ toolchain for daily builds; replaceable via the `IEchoCanceller` boundary |
+| Config & Testing | `System.Text.Json` + `xUnit` | Atomic persistence to `%LocalAppData%\MiniAec\config.json`; unit tests covering core audio and config logic |
 
-## 3. 解决方案与目录结构
+## 3. Solution & Directory Structure
 
 ```text
 mini-aec-neon/
 ├─ MiniAec.slnx
 ├─ assets/
-│  └─ speakerphone.svg                 # 矢量图标源
+│  └─ speakerphone.svg                 # Source vector icon
 ├─ tools/
-│  └─ generate-icons.ps1               # 从 SVG 生成浅/深色 9 尺寸高清 ICO
+│  └─ generate-icons.ps1               # Generates light/dark 9-size crisp ICOs from SVG
 ├─ docs/
 │  └─ technical-plan.md
 ├─ src/
 │  └─ MiniAec/
 │     ├─ MiniAec.csproj
-│     ├─ app.manifest                  # PerMonitorV2 DPI 感知清单
-│     ├─ Program.cs                    # 单实例 Mutex 与原生消息循环入口
-│     ├─ AppConfig.cs                  # 版本化 JSON 配置读写、校验与原子替换
+│     ├─ app.manifest                  # PerMonitorV2 DPI-awareness manifest
+│     ├─ Program.cs                    # Single-instance Mutex and native message loop entry
+│     ├─ AppConfig.cs                  # Versioned JSON config load/validate/atomic save
 │     ├─ Assets/
-│     │  ├─ icon.ico                   # 浅色任务栏深墨图标 (16..256 px)
-│     │  └─ tray-dark.ico              # 深色任务栏浅色图标 (16..256 px)
+│     │  ├─ icon.ico                   # Dark ink icon for light taskbar (16..256 px)
+│     │  └─ tray-dark.ico              # Light icon for dark taskbar (16..256 px)
 │     ├─ Audio/
-│     │  ├─ DeviceCatalog.cs           # 物理设备 / VB-CABLE Pair 枚举、热插拔监听、防环路校验
-│     │  ├─ WasapiCaptureStream.cs     # 通用采集/回环流 (Event-driven + AutoConvertPcm + QPC + 10 ms 切帧)
-│     │  ├─ WasapiRenderStream.cs      # CABLE Input 渲染流 (Event-driven + AutoConvertPcm + 2 帧预填充)
-│     │  ├─ FrameRingQueue.cs          # 预分配固定容量环形队列 (cap=8，latest-wins，稳态零堆分配)
-│     │  ├─ FrameAligner.cs            # 纯逻辑 QPC 双流对齐器 (5 ms 容差，100 ms 偏斜上限)
-│     │  ├─ IEchoCanceller.cs          # 极简 AEC 接口 (ProcessRender / ProcessCapture / Reset)
-│     │  ├─ WebRtcEchoCanceller.cs     # SoundFlow.Extensions.WebRtc.Apm 适配器
-│     │  ├─ AudioPipeline.cs           # 状态机、线程编排与 MMCSS 生命周期管理
-│     │  └─ Mmcss.cs                   # avrt.dll "Pro Audio" 线程优先级封装
+│     │  ├─ DeviceCatalog.cs           # Physical / VB-CABLE pair enumeration, hot-plug watcher, anti-loop checks
+│     │  ├─ WasapiCaptureStream.cs     # Capture/loopback stream (Event-driven + AutoConvertPcm + QPC + 10 ms framing)
+│     │  ├─ WasapiRenderStream.cs      # CABLE Input render stream (Event-driven + AutoConvertPcm + 2-frame prefill)
+│     │  ├─ FrameRingQueue.cs          # Pre-allocated ring queue (cap=8, latest-wins, zero steady-state allocations)
+│     │  ├─ FrameAligner.cs            # Pure-logic QPC dual-stream aligner
+│     │  ├─ IEchoCanceller.cs          # Minimal AEC boundary (Process / Reset)
+│     │  ├─ WebRtcEchoCanceller.cs     # SoundFlow.Extensions.WebRtc.Apm adapter
+│     │  ├─ AudioPipeline.cs           # State machine, thread orchestration, and MMCSS lifecycle
+│     │  └─ Mmcss.cs                   # avrt.dll "Pro Audio" thread priority wrapper
 │     ├─ Tray/
-│     │  ├─ IcoFrameLoader.cs          # 按任务栏 DPI 精确提取 ICO 帧并创建 HICON
-│     │  ├─ NativeMenu.cs              # 原生 Win32 TrackPopupMenuEx 递归菜单构建与命令分发
-│     │  ├─ NativeTrayHost.cs          # 隐藏宿主窗口、Shell_NotifyIconW、DPI/主题热切换与消息泵
-│     │  ├─ StartupManager.cs          # 开机自启注册表管理
-│     │  └─ TrayController.cs          # 状态协调、300 ms 热插拔防抖与菜单结构生成
+│     │  ├─ IcoFrameLoader.cs          # Extracts exact DPI-matched ICO frame to HICON
+│     │  ├─ NativeMenu.cs              # Win32 TrackPopupMenuEx recursive menu builder and command dispatch
+│     │  ├─ NativeTrayHost.cs          # Hidden host window, Shell_NotifyIconW, DPI/theme hot-swap, message pump
+│     │  ├─ StartupManager.cs          # Windows startup registry management
+│     │  └─ TrayController.cs          # State coordination, 300 ms hot-plug debounce, menu generation
 │     └─ Diagnostics/
-│        └─ PipelineMetrics.cs         # Interlocked/Volatile 轻量运行指标（仅元数据）
+│        └─ PipelineMetrics.cs         # Lock-free Interlocked/Volatile runtime metrics
 └─ tests/
    └─ MiniAec.Tests/
       ├─ MiniAec.Tests.csproj
-      └─ ...                           # 切帧、QPC 对齐、防环路、配置与合成回声收敛测试
+      └─ ...                           # Framing, QPC alignment, anti-loop, config, and synthetic echo tests
 ```
 
-## 4. 核心音频管线与实时设计
+## 4. Core Audio Pipeline & Real-Time Design
 
 ```text
-[Mic WASAPI (MMCSS)]     ──► 10 ms float32 ──► Mic RingQueue (cap=8)    ──┐
-                                                                           ▼
+[Mic WASAPI (MMCSS)]      ──► 10 ms float32 ──► Mic RingQueue (cap=8)    ──┐
+                                                                            ▼
 [Render Loopback (MMCSS)] ──► 10 ms float32 ──► Render RingQueue (cap=8) ──┼─► [Processing + Output Thread (MMCSS)]
-                                                                           │     1. FrameAligner (QPC 对齐)
-                                                                           │     2. AEC3 (ProcessRender -> ProcessCapture)
-                                                                           │     3. WasapiRenderStream (CABLE Input)
-                                                                           └─► [Atomic Metrics] ──► Tray UI
+                                                                            │     1. FrameAligner (QPC alignment)
+                                                                            │     2. AEC3 (ProcessRender -> ProcessCapture)
+                                                                            │     3. WasapiRenderStream (CABLE Input)
+                                                                            └─► [Atomic Metrics] ──► Tray UI
 ```
 
-### 关键实时契约
+### Real-Time Contracts
 
-- **统一内部格式**：全链路采用 48 kHz、mono、`float32`、10 ms 帧长（每帧 480 samples），采样值钳位至 `[-1.0, 1.0]`，过滤 `NaN` 与 `Infinity`。
-- **采集与回环**：读取 `IAudioCaptureClient::GetBuffer` 原始 `pu64QPCPosition`（100 ns 单位）、`devicePosition` 与 `AudioClientBufferFlags`（`Silent`、`DataDiscontinuity`、`TimestampError`）。遇到断流或时间戳异常时清空残留半帧并标记 epoch 重置。
-- **双流 QPC 对齐**：配对容差为 5 ms，最大偏斜窗口为 100 ms。当系统无声音播放导致 loopback 处于自然静默时，对齐器提供零帧参考并保持 `ONLINE`；持续偏斜或异常重建时进入 `DEGRADED`，超过有界重试上限（连续 50 帧无法配对或连续 3 次 AEC 重建失败）转入 `ERROR` 并停止输出。
-- **AEC3 处理顺序**：每帧按先 `ProcessRender`（远端参考）再 `ProcessCapture`（近端麦）的顺序提交；仅启用完整 AEC3，关闭 NS、AGC 与 HPF。若出现非有限输出，立即替换为静音帧并触发有界重建。
-- **VB-CABLE 输出**：`CABLE Input` 采用 shared-mode `EventCallback | AutoConvertPcm | SrcDefaultQuality`，写入 2 帧预填充后启动；若设备偏好双声道，直接将 mono 复制到左右声道 `float32`，省去手写重采样与中间 `i16` 量化。
-- **零 GC 热路径与无锁监控**：音频队列在启动时预分配 `float[480]` 槽位并配合 `Span<float>` 复用，稳态运行零堆分配；计数与状态全部通过 `Interlocked`/`Volatile` 读写，音频线程禁止写文件或等待 UI 调度器。
+- **Unified Internal Format**: 48 kHz, `float32`, 10 ms frames (480 samples/channel), clamped to `[-1.0, 1.0]` with `NaN` and `Infinity` sanitized.
+- **Capture & Loopback**: Reads raw `pu64QPCPosition` (100 ns units), `devicePosition`, and `AudioClientBufferFlags` (`Silent`, `DataDiscontinuity`, `TimestampError`) from `IAudioCaptureClient::GetBuffer`. Clears partial frame state and signals epoch resets on timestamp errors or stream breaks.
+- **Dual-Stream QPC Alignment**: Pairs capture and render frames within tolerance up to a 100 ms skew window. Supplies silent reference frames while staying `ONLINE` when playback is naturally silent; transitions to `DEGRADED` on sustained skew or rebuilds and enters `ERROR` after exceeding bounded retry limits (50 consecutive unpairable frames or 3 consecutive AEC failures).
+- **AEC3 Processing Order**: Submits `ProcessRender` (far-end reference) before `ProcessCapture` (near-end mic) each frame with full AEC3 enabled and WebRTC NS/AGC/HPF disabled. Replaces non-finite output with silence and triggers bounded reset.
+- **VB-CABLE Output**: Opens `CABLE Input` in shared mode with `EventCallback | AutoConvertPcm | SrcDefaultQuality` and 2-frame prefill, duplicating mono `float32` to stereo when preferred by the endpoint.
+- **Zero-GC Hot Path & Lock-Free Metrics**: Pre-allocates ring queue frame slots with `Span<float>` reuse for zero steady-state heap allocations; updates metrics via `Interlocked`/`Volatile` with zero file I/O or UI waits on audio threads.
 
-## 5. 托盘宿主、Win11 菜单与生命周期
+## 5. Tray Host, Windows 11 Menu & Lifecycle
 
-### 托盘菜单布局
+### Tray Menu Layout
 
-右键（及按需左键）弹出菜单按序包含：
-1. `Status: <STATE>`（禁用展示项，显示 `OFFLINE` / `STARTING` / `ONLINE` / `DEGRADED` / `ERROR`）
-2. `Enable AEC3`（勾选切换 Bypass 与 AEC3 模式）
-3. 分隔线
-4. `Input Microphone`（首项 `Default (<Name>)` + 活跃物理麦克风列表）
-5. `Output Reference`（首项 `Default (<Name>)` + 活跃物理播放设备列表）
-6. `VB-CABLE Pairs`（已识别的 `VB-Audio` Pair 列表）
-7. 分隔线
-8. `Start with Windows`（可选开机自启）
+1. `Status: <STATE>` (disabled status line: `OFFLINE` / `STARTING` / `ONLINE` / `DEGRADED` / `ERROR`)
+2. `Enable AEC3` (checkable toggle between Bypass and AEC3)
+3. Separator
+4. `Input Microphone` (`Default (<Name>)` + active physical microphones)
+5. `Output Reference` (`Default (<Name>)` + active physical playback endpoints)
+6. `VB-CABLE Pairs` (detected `VB-Audio` pairs)
+7. Separator
+8. `Start with Windows` (optional startup toggle)
 9. `Quit MiniAEC`
 
-### 原生托盘图标与 Win11 菜单保障
+### Native Tray Icon & Windows 11 Menu Fidelity
 
-- 应用清单声明 `PerMonitorV2` DPI 感知；生成包含 `16/20/24/32/40/48/64/128/256` 九档像素尺寸的浅/深色两套紧密裁剪 ICO，`NativeTrayHost` 通过 `GetDpiForWindow` + `GetSystemMetricsForDpi(SM_CXSMICON)` 与 `SystemUsesLightTheme` 精确提取 1:1 像素帧创建 `HICON`，杜绝缩放发虚。
-- 启动及 `WM_SETTINGCHANGE` 时通过 `uxtheme.dll`（`SetPreferredAppMode(AllowDark)` + `FlushMenuThemes`）同步系统浅/深色菜单主题；弹出前调用 `SetForegroundWindow` 并在 `TrackPopupMenuEx` 后投递 `WM_NULL`，保证点击外部即刻收起与子菜单稳定展开。
+- Declares `PerMonitorV2` DPI awareness in `app.manifest`. Builds light and dark ICOs with 9 tightly cropped pixel sizes (`16/20/24/32/40/48/64/128/256`); `NativeTrayHost` selects the exact 1:1 pixel frame via `GetDpiForWindow`, `GetSystemMetricsForDpi(SM_CXSMICON)`, and `SystemUsesLightTheme`.
+- Calls `uxtheme.dll` (`SetPreferredAppMode(AllowDark)` + `FlushMenuThemes`) at startup and on `WM_SETTINGCHANGE`; calls `SetForegroundWindow` before `TrackPopupMenuEx` and posts `WM_NULL` afterward for reliable dismissal and submenu expansion.
 
-### 生命周期、热插拔与配置
+### Lifecycle, Hot-Plug & Persistence
 
-- **状态机**：`Offline`、`Starting`、`Online`（AEC / Bypass）、`Degraded`、`Error`。任意设备选择或 AEC 开关变更均先有序停止并释放旧管线，再校验端点并启动新会话。
-- **热插拔恢复**：注册 `IMMNotificationClient` 监听 `OnDeviceAdded`、`OnDeviceRemoved`、`OnDeviceStateChanged` 与 `OnDefaultDeviceChanged`，经 300 ms 防抖合并后刷新菜单并按当前意图重建管线。
-- **配置持久化**：保存至 `%LocalAppData%\MiniAec\config.json`（临时文件写完后原子替换），包含 `version: 1`、`mode`（`Bypass` / `Aec`）、`microphoneEndpointId`、`microphoneFollowsDefault`、`renderEndpointId`、`renderFollowsDefault`、`cableInputEndpointId`、`cableOutputEndpointId`。
-- **单实例保护**：进程启动时申请命名 `Mutex`，防止多开实例同时抢占同一套物理设备与 VB-CABLE 端点。
+- **State Machine**: `Offline`, `Starting`, `Online` (AEC / Bypass), `Degraded`, `Error`. Any device or mode change cleanly stops and releases the active pipeline before validating endpoints and starting a new session.
+- **Hot-Plug Recovery**: Listens to `IMMNotificationClient` (`OnDeviceAdded`, `OnDeviceRemoved`, `OnDeviceStateChanged`, `OnDefaultDeviceChanged`), coalescing events with a 300 ms debounce before refreshing and rebuilding.
+- **Configuration**: Atomically persisted to `%LocalAppData%\MiniAec\config.json` (write temp + replace) with schema version 1.
+- **Single-Instance Guard**: Acquires a named `Mutex` at startup to prevent multiple instances from contending for the same audio endpoints.
 
-## 6. 测试、实机验收与构建发布
+## 6. Testing, Verification & Build
 
-### 单元测试（`tests/MiniAec.Tests/`）
+### Unit Tests (`tests/MiniAec.Tests/`)
 
-- 10 ms 帧切分、跨包拼接、QPC 样本偏移推导与 `Silent` / `DataDiscontinuity` / `TimestampError` 残留清空。
-- `FrameAligner` 的 5 ms 配对容差、过期远端帧丢弃、100 ms 偏斜超限及 epoch 重置联动。
-- `DeviceCatalog` 防回授环路校验（拒绝 `CABLE Output` 作麦、`CABLE Input` 作参考）与 `VB-Audio` Pair 配对识别。
-- `AppConfig` 版本校验、非法配置拦截与原子替换持久化。
-- 通过 `IEchoCanceller` 验证合成延迟回声收敛与非有限输出静音兜底策略。
+- 10 ms framing, cross-packet accumulation, QPC sample-offset interpolation, and `Silent` / `DataDiscontinuity` / `TimestampError` handling.
+- `FrameAligner` pairing tolerance, stale far-end frame discard, 100 ms skew cutoff, and epoch reset coordination.
+- `DeviceCatalog` feedback-loop prevention and `VB-Audio` pair matching.
+- `AppConfig` version checks, invalid config rejection, and atomic replacement persistence.
+- Synthetic delayed-echo convergence and non-finite silence fallback via `IEchoCanceller`.
 
-### 实机端到端验收矩阵
+### End-to-End Hardware Acceptance Matrix
 
-所有实机验收均以真实 `CABLE Input -> CABLE Output` 被普通客户端持续消费为标准：
+Verified against a real `CABLE Input -> CABLE Output` chain consumed by an audio client:
 
-- **Bypass 直通**：音频连续清晰、无旧帧残留或无故中断。
-- **远端单讲 / 近端单讲 / 双讲**：远端回声收敛消噪，近端字首字尾自然完整，双讲下近端可读。
-- **播放静默与恢复**：扬声器无播放时安静保持 `ONLINE` 且不损坏近端语音，恢复播放后正常消除回声。
-- **设备热插拔与默认设备切换**：300 ms 防抖后准确重建或干净进入离线/错误态，不发生静默换线。
-- **30 分钟长时运行**：内存与 Gen2 GC 稳定、无队列持续堆积或系统级时钟偏斜漂移。
-- **托盘与图标视觉检查**：Windows 11 浅色与深色任务栏下图标边缘锐利且对比度清晰，原生右键一级菜单及二级子菜单自适应系统浅/深色样式。
+- **Bypass**: Continuous clean audio with zero stale frames or spurious drops.
+- **Far-End / Near-End / Double-Talk**: Convergent echo suppression with natural near-end speech onset/release and intelligible double-talk.
+- **Playback Silence & Resume**: Stays `ONLINE` cleanly with silent speakers and resumes echo cancellation immediately when playback restarts.
+- **Hot-Plug & Default Device Switching**: Rebuilds cleanly or enters offline/error state after 300 ms debounce without silent rerouting.
+- **30-Minute Soak Run**: Stable memory and Gen2 GC with zero queue buildup or clock drift.
+- **Visual Tray Inspection**: Sharp 1:1 icons on both light and dark Windows 11 taskbars with adaptive native context menus.
 
-### 构建与发布命令
+### Build & Publish Commands
 
-通过 `mise` 全局管理 `.NET 10 SDK`（如 `mise use -g dotnet@10`）：
+Manage `.NET 10 SDK` via `mise` (e.g. `mise use -g dotnet@10`):
 
 ```powershell
-# 编译与单元测试
+# Build and unit tests
 mise exec -- dotnet build
 mise exec -- dotnet test
 
-# Self-Contained 单文件发布 (Windows 11 x64)
+# Self-contained single-file publish (Windows 11 x64)
 mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 ```
 
-> Phase 0 将同步验证单文件自包含发布模式下 `SoundFlow.Extensions.WebRtc.Apm` 内置原生 WebRTC DLL 的解包与加载行为。
+## 7. Implementation Roadmap
 
-## 7. 分阶段实施路线图
-
-- **Phase 0：环境与关键技术点验证（`.temp/` 内完成）**
-  1. 通过 `mise` 安装 `.NET 10 SDK`。
-  2. 验证 `SoundFlow.Extensions.WebRtc.Apm` 的帧级 API 暴露方式、48 kHz 纯 AEC3 收敛效果，以及 Self-Contained 单文件下的原生 DLL 加载。
-  3. 验证 `NAudio.Wasapi` 底层采集与渲染接口契约。
-- **Phase 1：核心音频引擎与单元测试**
-  实现 `Audio/` 全套管线组件、`AppConfig` 与 `tests/MiniAec.Tests/`，并通过合成回声与管线测试。
-- **Phase 2：原生 Win32 托盘宿主与高清图标**
-  实现 `PerMonitorV2` 多尺寸浅/深色图标生成与 1:1 `HICON` 加载、`Shell_NotifyIconW` 托盘、`TrackPopupMenuEx` 原生菜单、`MMDeviceNotificationClient` 热插拔防抖重连、单实例 `Mutex` 与开机自启。
-- **Phase 3：实机端到端验收与 Self-Contained 发布配置**
-  完成 VB-CABLE 实机验收矩阵、`dotnet publish` 单文件打包流程及精简 README。
+- **Phase 0**: Environment and technical validation (`.temp/`) — `.NET 10 SDK` via `mise`, WebRTC APM 48 kHz AEC3 validation, single-file native DLL extraction, and `NAudio.Wasapi` stream contracts.
+- **Phase 1**: Core audio engine and unit tests (`Audio/`, `AppConfig`, `tests/MiniAec.Tests/`).
+- **Phase 2**: Native Win32 tray host, `PerMonitorV2` 9-size icons, native context menus, hot-plug debounce, single-instance `Mutex`, and startup integration.
+- **Phase 3**: End-to-end VB-CABLE hardware verification, single-file release packaging, and concise README.
