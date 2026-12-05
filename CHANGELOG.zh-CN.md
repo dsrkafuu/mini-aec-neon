@@ -4,6 +4,14 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-06
+
+### 修复与优化
+
+- **DPDFNet2/8 内存与 GC 效率优化**
+  - 在预热和每帧推理中显式调用 `SherpaOnnx.DenoisedAudio.Dispose()`，立即释放原生 `SherpaOnnxDenoisedAudio*` 缓冲（稳态原生堆降低约 45~50 MB）并消除终结器队列导致的 Gen1 GC 晋升。
+  - 校验原生句柄后通过 `ReadOnlySpan<float>` 直接拷贝限幅（异常时自动回退 `denoised.Samples`），消除每帧 `float[480]` 托管数组分配（约 2 KB/帧）与 48 MB 锯齿式 `gcMB` 波动。
+
 ## [1.1.0] - 2026-12-05
 
 ### 新增
@@ -46,5 +54,6 @@
   - 覆盖切帧、QPC 对齐、设备防环路、配置向后兼容、管线故障安全与 DPDFNet2/8 流式推理的 31 项 xUnit 单元测试。
   - 支持 Self-Contained 单文件独立发布（Windows 11 x64）。
 
+[1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/dsrkafuu/mini-aec-neon/releases/tag/v1.0.0

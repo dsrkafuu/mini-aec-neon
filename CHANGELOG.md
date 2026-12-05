@@ -4,6 +4,14 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-06
+
+### Fixed & Improved
+
+- **DPDFNet2/8 Memory & GC Efficiency**
+  - Explicitly call `Dispose()` on every `SherpaOnnx.DenoisedAudio` returned during warmup and frame processing, immediately releasing native `SherpaOnnxDenoisedAudio*` buffers (~45–50 MB steady-state native heap reduction) and suppressing finalizer-driven Gen1 GC promotions.
+  - Copy denoised float samples directly via `ReadOnlySpan<float>` from the validated native handle (with automatic fallback to `denoised.Samples`), eliminating per-frame `float[480]` managed heap allocations (~2 KB/frame) and sawtooth GC spikes.
+
 ## [1.1.0] - 2026-12-05
 
 ### Added
@@ -46,5 +54,6 @@ Initial Windows 11 x64 release providing a windowless native system tray utility
   - 31 xUnit unit tests covering framing, QPC alignment, anti-loop checks, config backwards compatibility, pipeline fail-safe behavior, and DPDFNet2/8 streaming inference.
   - Self-contained single-file Windows 11 x64 publish support.
 
+[1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/dsrkafuu/mini-aec-neon/releases/tag/v1.0.0
