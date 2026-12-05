@@ -26,7 +26,8 @@ public sealed record AppConfig(
   bool RenderFollowsDefault,
   string CableInputEndpointId,
   string CableOutputEndpointId,
-  NoiseSuppressionMode NoiseSuppression = NoiseSuppressionMode.Off)
+  NoiseSuppressionMode NoiseSuppression = NoiseSuppressionMode.Off,
+  bool DiagnosticLogging = false)
 {
   public const int CurrentVersion = 1;
 

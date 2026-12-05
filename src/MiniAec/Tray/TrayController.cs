@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using MiniAec.Audio;
 using MiniAec.Diagnostics;
 
@@ -9,12 +11,14 @@ internal sealed class TrayController : IDisposable
 
   private readonly AppConfigStore _configStore;
   private readonly AudioPipeline _pipeline;
+  private readonly DiagnosticLogger _logger;
   private readonly DeviceChangeWatcher _watcher;
   private readonly NativeTrayHost _host;
 
   private DeviceInventory _inventory = new(null, null, [], [], []);
   private ProcessingMode _mode = ProcessingMode.Bypass;
   private NoiseSuppressionMode _noiseSuppression = NoiseSuppressionMode.Off;
+  private bool _diagnosticLogging;
   private string? _microphoneId;
   private bool _microphoneFollowsDefault = true;
   private string? _renderId;
@@ -30,6 +34,9 @@ internal sealed class TrayController : IDisposable
     _configStore = new AppConfigStore();
     _pipeline = new AudioPipeline();
     _pipeline.StateChanged += OnPipelineStateChanged;
+    _logger = new DiagnosticLogger(
+      () => _pipeline.Metrics.Snapshot(),
+      () => FormatModeTag(_mode, _noiseSuppression));
 
     _watcher = new DeviceChangeWatcher();
     _watcher.DevicesChanged += OnDevicesChanged;
@@ -55,6 +62,8 @@ internal sealed class TrayController : IDisposable
     _watcher.DevicesChanged -= OnDevicesChanged;
     _watcher.Dispose();
     _pipeline.StateChanged -= OnPipelineStateChanged;
+    _logger.LogEvent("LIFECYCLE", "app_exit");
+    _logger.Dispose();
     _pipeline.Dispose();
     _host.Dispose();
   }
@@ -71,12 +80,18 @@ internal sealed class TrayController : IDisposable
 
       _mode = loaded.Mode;
       _noiseSuppression = loaded.NoiseSuppression;
+      _diagnosticLogging = loaded.DiagnosticLogging;
       _microphoneId = loaded.MicrophoneEndpointId;
       _microphoneFollowsDefault = loaded.MicrophoneFollowsDefault;
       _renderId = loaded.RenderEndpointId;
       _renderFollowsDefault = loaded.RenderFollowsDefault;
       _cableInputId = loaded.CableInputEndpointId;
       _cableOutputId = loaded.CableOutputEndpointId;
+
+      if (_diagnosticLogging)
+      {
+        _logger.SetEnabled(true, BuildSessionContext());
+      }
     }
     catch (Exception ex)
     {
@@ -95,6 +110,7 @@ internal sealed class TrayController : IDisposable
     {
       _inventory = new DeviceInventory(null, null, [], [], []);
       _selectionError = ex.Message;
+      _logger.LogEvent("DEVICES", $"discover_failed error=\"{ex.Message}\"");
       _pipeline.Stop();
       _activeConfig = null;
       UpdateTooltip();
@@ -144,6 +160,7 @@ internal sealed class TrayController : IDisposable
       _pipeline.Stop();
       _activeConfig = null;
       _selectionError = HasRequiredDeviceCategories() ? validationError : null;
+      _logger.LogEvent("PIPELINE", $"stopped validationError=\"{validationError}\"");
       return;
     }
 
@@ -159,7 +176,7 @@ internal sealed class TrayController : IDisposable
       _renderId,
       _cableInputId!,
       _cableOutputId!,
-      _noiseSuppression);
+      GetEffectiveNoiseSuppression(_mode, _noiseSuppression));
     if (!forceRestart
       && Equals(_activeConfig, config)
       && _pipeline.Metrics.State is EngineState.RunningBypass or EngineState.RunningAec or EngineState.Degraded)
@@ -167,7 +184,11 @@ internal sealed class TrayController : IDisposable
       return;
     }
 
-    _activeConfig = _pipeline.Start(config) ? config : null;
+    var started = _pipeline.Start(config);
+    _activeConfig = started ? config : null;
+    _logger.LogEvent(
+      "PIPELINE",
+      $"start mode=\"{FormatModeTag(_mode, _noiseSuppression)}\" ok={started} state={_pipeline.Metrics.State}");
   }
 
   private bool HasRequiredDeviceCategories() =>
@@ -198,7 +219,8 @@ internal sealed class TrayController : IDisposable
       _renderFollowsDefault,
       _cableInputId,
       _cableOutputId,
-      _noiseSuppression);
+      _noiseSuppression,
+      _diagnosticLogging);
     try
     {
       _configStore.Save(config);
@@ -231,12 +253,10 @@ internal sealed class TrayController : IDisposable
         OnClick: () =>
         {
           _mode = _mode == ProcessingMode.Aec ? ProcessingMode.Bypass : ProcessingMode.Aec;
+          _logger.LogEvent("CONFIG", $"aec={_mode == ProcessingMode.Aec} mode=\"{FormatModeTag(_mode, _noiseSuppression)}\"");
           ApplyAndRefreshUi();
         }),
-      new TrayMenuItem(
-        "Noise Suppression",
-        Enabled: true,
-        SubItems: BuildNoiseSuppressionSubItems()),
+      BuildNoiseSuppressionMenuItem(_mode, _noiseSuppression, SetNoiseSuppression),
       TrayMenuItem.Separator(),
       new TrayMenuItem(
         "Input Microphone",
@@ -252,6 +272,15 @@ internal sealed class TrayController : IDisposable
         SubItems: BuildCableSubItems()),
       TrayMenuItem.Separator(),
       new TrayMenuItem(
+        "Diagnostic Logging",
+        Enabled: true,
+        Checked: _diagnosticLogging,
+        OnClick: ToggleDiagnosticLogging),
+      new TrayMenuItem(
+        "Open Log Folder",
+        Enabled: true,
+        OnClick: OpenLogFolder),
+      new TrayMenuItem(
         "Start with Windows",
         Enabled: true,
         Checked: StartupManager.IsEnabled(),
@@ -263,33 +292,50 @@ internal sealed class TrayController : IDisposable
     ];
   }
 
-  private List<TrayMenuItem> BuildNoiseSuppressionSubItems() =>
-  [
-    new TrayMenuItem(
-      "Off",
-      Enabled: true,
-      Checked: _noiseSuppression == NoiseSuppressionMode.Off,
-      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Off)),
-    new TrayMenuItem(
-      "DPDFNet2 (48k, Balanced)",
-      Enabled: true,
-      Checked: _noiseSuppression == NoiseSuppressionMode.Dpdfnet2,
-      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Dpdfnet2)),
-    new TrayMenuItem(
-      "DPDFNet8 (48k, High Quality)",
-      Enabled: true,
-      Checked: _noiseSuppression == NoiseSuppressionMode.Dpdfnet8,
-      OnClick: () => SetNoiseSuppression(NoiseSuppressionMode.Dpdfnet8))
-  ];
+  internal static NoiseSuppressionMode GetEffectiveNoiseSuppression(
+    ProcessingMode mode,
+    NoiseSuppressionMode configured) =>
+    mode == ProcessingMode.Aec ? configured : NoiseSuppressionMode.Off;
+
+  internal static TrayMenuItem BuildNoiseSuppressionMenuItem(
+    ProcessingMode mode,
+    NoiseSuppressionMode configured,
+    Action<NoiseSuppressionMode> onSelect)
+  {
+    var aecEnabled = mode == ProcessingMode.Aec;
+    var effective = GetEffectiveNoiseSuppression(mode, configured);
+    return new TrayMenuItem(
+      "Noise Suppression",
+      Enabled: aecEnabled,
+      SubItems:
+      [
+        new TrayMenuItem(
+          "Off",
+          Enabled: aecEnabled,
+          Checked: effective == NoiseSuppressionMode.Off,
+          OnClick: () => onSelect(NoiseSuppressionMode.Off)),
+        new TrayMenuItem(
+          "DPDFNet2 (48k, Balanced)",
+          Enabled: aecEnabled,
+          Checked: effective == NoiseSuppressionMode.Dpdfnet2,
+          OnClick: () => onSelect(NoiseSuppressionMode.Dpdfnet2)),
+        new TrayMenuItem(
+          "DPDFNet8 (48k, High Quality)",
+          Enabled: aecEnabled,
+          Checked: effective == NoiseSuppressionMode.Dpdfnet8,
+          OnClick: () => onSelect(NoiseSuppressionMode.Dpdfnet8))
+      ]);
+  }
 
   private void SetNoiseSuppression(NoiseSuppressionMode mode)
   {
-    if (_noiseSuppression == mode)
+    if (_mode != ProcessingMode.Aec || _noiseSuppression == mode)
     {
       return;
     }
 
     _noiseSuppression = mode;
+    _logger.LogEvent("CONFIG", $"noiseSuppression={_noiseSuppression} mode=\"{FormatModeTag(_mode, _noiseSuppression)}\"");
     ApplyAndRefreshUi();
   }
 
@@ -403,6 +449,32 @@ internal sealed class TrayController : IDisposable
     return items;
   }
 
+  private void ToggleDiagnosticLogging()
+  {
+    _diagnosticLogging = !_diagnosticLogging;
+    _logger.SetEnabled(_diagnosticLogging, _diagnosticLogging ? BuildSessionContext() : "user_disabled");
+    PersistSelection();
+  }
+
+  private void OpenLogFolder()
+  {
+    try
+    {
+      Directory.CreateDirectory(_logger.LogDirectory);
+      Process.Start(new ProcessStartInfo("explorer.exe", _logger.LogDirectory)
+      {
+        UseShellExecute = true
+      });
+    }
+    catch
+    {
+      // Ignore shell launch failures in restricted environments.
+    }
+  }
+
+  private string BuildSessionContext() =>
+    $"mode=\"{FormatModeTag(_mode, _noiseSuppression)}\" aec={_mode == ProcessingMode.Aec} ns={_noiseSuppression}";
+
   private void ToggleStartup()
   {
     try
@@ -427,7 +499,7 @@ internal sealed class TrayController : IDisposable
   private void UpdateTooltip()
   {
     var label = GetStatusLabel();
-    var modeTag = FormatModeTag();
+    var modeTag = FormatModeTag(_mode, _noiseSuppression);
     var detail = _pipeline.Metrics.LastError ?? _selectionError;
     var tooltip = string.IsNullOrWhiteSpace(detail)
       ? $"MiniAEC Neon - {label} ({modeTag})"
@@ -435,17 +507,21 @@ internal sealed class TrayController : IDisposable
     _host.UpdateTooltip(tooltip);
   }
 
-  private string FormatModeTag()
+  internal static string FormatModeTag(ProcessingMode mode, NoiseSuppressionMode configured)
   {
-    var baseMode = _mode == ProcessingMode.Aec ? "AEC3" : "Bypass";
-    var nsTag = _noiseSuppression switch
+    if (mode != ProcessingMode.Aec)
+    {
+      return "Bypass";
+    }
+
+    var nsTag = configured switch
     {
       NoiseSuppressionMode.Dpdfnet2 => "DPDFNet2",
       NoiseSuppressionMode.Dpdfnet8 => "DPDFNet8",
       _ => null
     };
 
-    return nsTag is null ? baseMode : $"{baseMode} + {nsTag}";
+    return nsTag is null ? "AEC3" : $"AEC3 + {nsTag}";
   }
 
   private void OnDevicesChanged() =>
@@ -455,10 +531,21 @@ internal sealed class TrayController : IDisposable
   {
     if (!_disposed)
     {
+      _logger.LogEvent("DEVICES", "hotplug_refresh");
       RefreshInventoryAndApply();
     }
   }
 
   private void OnPipelineStateChanged(EngineState state, string? error) =>
-    _host.BeginInvoke(UpdateTooltip);
+    _host.BeginInvoke(() =>
+    {
+      if (_disposed)
+      {
+        return;
+      }
+
+      var errorPart = string.IsNullOrWhiteSpace(error) ? string.Empty : $" error=\"{error}\"";
+      _logger.LogEvent("PIPELINE_STATE", $"state={state} mode=\"{FormatModeTag(_mode, _noiseSuppression)}\"{errorPart}");
+      UpdateTooltip();
+    });
 }

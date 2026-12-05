@@ -139,7 +139,6 @@ public sealed class AudioPipeline : IDisposable
     var outputThread = SpawnWorker("MiniAec-Output", () =>
       BypassOutputLoop(
         config.CableInputEndpointId,
-        config.NoiseSuppression,
         micQueue,
         outputReady,
         ex => outputStartError = ex,
@@ -161,7 +160,7 @@ public sealed class AudioPipeline : IDisposable
       SetState(EngineState.RunningBypass);
     }
 
-    return Metrics.State is EngineState.RunningBypass or EngineState.Degraded;
+    return Metrics.State == EngineState.RunningBypass;
   }
 
   private bool StartAecLocked(
@@ -317,7 +316,6 @@ public sealed class AudioPipeline : IDisposable
 
   private void BypassOutputLoop(
     string cableInputId,
-    NoiseSuppressionMode noiseSuppression,
     FrameRingQueue micQueue,
     ManualResetEventSlim ready,
     Action<Exception> setStartError,
@@ -326,19 +324,9 @@ public sealed class AudioPipeline : IDisposable
     using var mmcss = MmcssScope.Enter("Pro Audio");
 
     IAudioRenderSink sink;
-    INoiseSuppressor? denoiser;
     try
     {
       sink = _renderFactory(cableInputId);
-      try
-      {
-        denoiser = CreateOptionalNoiseSuppressor(noiseSuppression);
-      }
-      catch
-      {
-        sink.Dispose();
-        throw;
-      }
     }
     catch (Exception ex)
     {
@@ -349,17 +337,13 @@ public sealed class AudioPipeline : IDisposable
 
     ready.Set();
     using (sink)
-    using (denoiser)
     {
       var frame = new float[AudioConstants.FrameSamples];
-      var denoisedFrame = denoiser is not null ? new float[AudioConstants.FrameSamples] : null;
-      var consecutiveDenoiseFailures = 0;
-
       try
       {
         while (!ct.IsCancellationRequested)
         {
-          var status = micQueue.Pop(AudioConstants.OutputWaitMs, frame, out _, out _, out var micResetEpoch);
+          var status = micQueue.Pop(AudioConstants.OutputWaitMs, frame, out _, out _, out _);
           if (status == PopStatus.Timeout)
           {
             continue;
@@ -370,43 +354,8 @@ public sealed class AudioPipeline : IDisposable
             break;
           }
 
-          if (denoiser is not null)
-          {
-            if (micResetEpoch)
-            {
-              Metrics.RecordDenoiseRebuild(nonFinite: false);
-              try
-              {
-                denoiser.Reset();
-              }
-              catch (Exception ex)
-              {
-                FailRun($"Noise suppressor reset failed: {ex.Message}", micQueue, null);
-                break;
-              }
-            }
-
-            if (!TryRunDenoiser(
-              denoiser,
-              frame,
-              denoisedFrame!,
-              ref consecutiveDenoiseFailures,
-              normalState: EngineState.RunningBypass,
-              canRecover: true,
-              micQueue,
-              secondaryQueue: null))
-            {
-              break;
-            }
-
-            sink.WriteFrame(denoisedFrame!, ct, out var underrun);
-            Metrics.RecordOutputFrame(underrun);
-          }
-          else
-          {
-            sink.WriteFrame(frame, ct, out var underrun);
-            Metrics.RecordOutputFrame(underrun);
-          }
+          sink.WriteFrame(frame, ct, out var underrun);
+          Metrics.RecordOutputFrame(underrun);
         }
       }
       catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -419,11 +368,6 @@ public sealed class AudioPipeline : IDisposable
       finally
       {
         Array.Clear(frame);
-        if (denoisedFrame is not null)
-        {
-          Array.Clear(denoisedFrame);
-        }
-
         sink.Stop();
       }
     }
@@ -606,7 +550,6 @@ public sealed class AudioPipeline : IDisposable
               outputFrame,
               denoisedFrame!,
               ref consecutiveDenoiseFailures,
-              normalState: EngineState.RunningAec,
               canRecover: !aligned.Degraded && consecutiveAecFailures == 0,
               micQueue,
               renderQueue))
@@ -655,10 +598,9 @@ public sealed class AudioPipeline : IDisposable
     ReadOnlySpan<float> inputFrame,
     float[] outputFrame,
     ref int consecutiveFailures,
-    EngineState normalState,
     bool canRecover,
-    FrameRingQueue primaryQueue,
-    FrameRingQueue? secondaryQueue)
+    FrameRingQueue micQueue,
+    FrameRingQueue renderQueue)
   {
     var t0 = Stopwatch.GetTimestamp();
     try
@@ -684,7 +626,7 @@ public sealed class AudioPipeline : IDisposable
       Metrics.RecordDenoiseProcessed(elapsedUs);
       if (Metrics.State == EngineState.Degraded && canRecover)
       {
-        SetState(normalState);
+        SetState(EngineState.RunningAec);
       }
 
       return true;
@@ -694,15 +636,15 @@ public sealed class AudioPipeline : IDisposable
       Array.Clear(outputFrame);
       var isNonFinite = ex.Message.Contains("non-finite", StringComparison.OrdinalIgnoreCase);
       SetState(EngineState.Degraded, ex.Message);
-      return TryResetDenoiser(denoiser, ref consecutiveFailures, primaryQueue, secondaryQueue, isNonFinite);
+      return TryResetDenoiser(denoiser, ref consecutiveFailures, micQueue, renderQueue, isNonFinite);
     }
   }
 
   private bool TryResetDenoiser(
     INoiseSuppressor denoiser,
     ref int consecutiveFailures,
-    FrameRingQueue primaryQueue,
-    FrameRingQueue? secondaryQueue,
+    FrameRingQueue micQueue,
+    FrameRingQueue renderQueue,
     bool nonFinite)
   {
     consecutiveFailures++;
@@ -712,8 +654,8 @@ public sealed class AudioPipeline : IDisposable
     {
       FailRun(
         $"Noise suppressor repeatedly failed ({consecutiveFailures} consecutive attempts).",
-        primaryQueue,
-        secondaryQueue);
+        micQueue,
+        renderQueue);
       return false;
     }
 
@@ -724,7 +666,7 @@ public sealed class AudioPipeline : IDisposable
     }
     catch (Exception ex)
     {
-      FailRun($"Noise suppressor reset failed: {ex.Message}", primaryQueue, secondaryQueue);
+      FailRun($"Noise suppressor reset failed: {ex.Message}", micQueue, renderQueue);
       return false;
     }
   }

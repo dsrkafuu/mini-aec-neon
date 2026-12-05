@@ -83,13 +83,12 @@ public sealed class AudioPipelineTests
   }
 
   [Fact]
-  public void BypassModeWithNoiseSuppressionProcessesFramesAndFailsOnRepeatedNonFinite()
+  public void BypassModeIgnoresNoiseSuppressionAndForwardsRawFrames()
   {
     var openedRoles = new List<CaptureRole>();
     var aecCreated = 0;
-    var requestedModes = new List<NoiseSuppressionMode>();
-    var denoiser = new FakeNoiseSuppressor(scale: 0.25f, emitNonFiniteOnCalls: [2, 3, 4]);
-    var sink = new FakeRenderSink(targetFrames: 3);
+    var denoiserCreated = 0;
+    var sink = new FakeRenderSink(targetFrames: 5);
     var micSource = new FakeCaptureSource(frameValue: 0.8f, qpcStep: 100_000L);
 
     using var pipeline = new AudioPipeline(
@@ -104,10 +103,10 @@ public sealed class AudioPipelineTests
         aecCreated++;
         return new FakeEchoCanceller();
       },
-      mode =>
+      _ =>
       {
-        requestedModes.Add(mode);
-        return denoiser;
+        denoiserCreated++;
+        return new FakeNoiseSuppressor(scale: 0.25f);
       });
 
     var started = pipeline.Start(new PipelineConfig(
@@ -119,20 +118,58 @@ public sealed class AudioPipelineTests
       NoiseSuppressionMode.Dpdfnet2));
 
     Assert.True(started);
+    Assert.True(sink.WaitForTargetFrames(2_000));
+    Assert.Equal([CaptureRole.Microphone], openedRoles);
+    Assert.Equal(0, aecCreated);
+    Assert.Equal(0, denoiserCreated);
+    Assert.Equal(0, pipeline.Metrics.Snapshot().DenoiseProcessedFrames);
+    Assert.All(sink.WrittenFrames.First(), s => Assert.Equal(0.8f, s));
+
+    pipeline.Stop();
+    Assert.Equal(EngineState.Offline, pipeline.Metrics.State);
+  }
+
+  [Fact]
+  public void AecModeNoiseSuppressorFailsOnRepeatedNonFinite()
+  {
+    var requestedModes = new List<NoiseSuppressionMode>();
+    var denoiser = new FakeNoiseSuppressor(scale: 0.25f, emitNonFiniteOnCalls: [2, 3, 4]);
+    var sink = new FakeRenderSink(targetFrames: 3);
+    var micSource = new FakeCaptureSource(frameValue: 0.8f, qpcStep: 100_000L);
+    var renderSource = new FakeCaptureSource(frameValue: 0.6f, qpcStep: 100_000L, channels: AudioConstants.RenderChannels);
+
+    using var pipeline = new AudioPipeline(
+      (role, _) => role == CaptureRole.Microphone ? micSource : renderSource,
+      _ => sink,
+      () => new FakeEchoCanceller(),
+      mode =>
+      {
+        requestedModes.Add(mode);
+        return denoiser;
+      });
+
+    var started = pipeline.Start(new PipelineConfig(
+      ProcessingMode.Aec,
+      "mic-1",
+      "render-1",
+      "cable-in",
+      "cable-out",
+      NoiseSuppressionMode.Dpdfnet2));
+
+    Assert.True(started);
     Assert.True(SpinWait.SpinUntil(() => pipeline.Metrics.State == EngineState.Error, 3_000));
 
     var snapshot = pipeline.Metrics.Snapshot();
-    Assert.Equal([CaptureRole.Microphone], openedRoles);
-    Assert.Equal(0, aecCreated);
     Assert.Equal([NoiseSuppressionMode.Dpdfnet2], requestedModes);
     Assert.Equal(1, snapshot.DenoiseProcessedFrames);
     Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures, snapshot.DenoiseRebuilds);
     Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures, snapshot.DenoiseNonFiniteOutputs);
     Assert.Equal(AudioConstants.MaxConsecutiveDenoiseFailures - 1, denoiser.ResetCount);
 
+    // 0.8f -> AEC (*0.5) = 0.4f -> NS (*0.25) = 0.1f, then 2 failures write silence.
     var written = sink.WrittenFrames;
     Assert.True(written.Count >= 3);
-    Assert.All(written[0], s => Assert.Equal(0.2f, s, precision: 5));
+    Assert.All(written[0], s => Assert.Equal(0.1f, s, precision: 5));
     Assert.All(written[1], s => Assert.Equal(0.0f, s));
     Assert.All(written[2], s => Assert.Equal(0.0f, s));
   }

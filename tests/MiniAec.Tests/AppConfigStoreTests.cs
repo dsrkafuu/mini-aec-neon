@@ -97,12 +97,13 @@ public sealed class AppConfigStoreTests : IDisposable
     var loaded = store.Load();
     Assert.NotNull(loaded);
     Assert.Equal(NoiseSuppressionMode.Off, loaded.NoiseSuppression);
+    Assert.False(loaded.DiagnosticLogging);
 
-    var dpdf2 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet2 };
+    var dpdf2 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet2, DiagnosticLogging = true };
     store.Save(dpdf2);
     Assert.Equal(dpdf2, store.Load());
 
-    var dpdf8 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet8 };
+    var dpdf8 = loaded with { NoiseSuppression = NoiseSuppressionMode.Dpdfnet8, DiagnosticLogging = false };
     store.Save(dpdf8);
     Assert.Equal(dpdf8, store.Load());
 
