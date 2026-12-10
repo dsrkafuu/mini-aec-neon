@@ -4,6 +4,14 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2] - 2026-12-11
+
+### 修复
+
+- **修复高负载卡顿后的参考流偏斜锁死振荡**
+  - 将 AEC 播放参考环形队列容量由 `8` 帧（80 ms）扩大至 `32` 帧（`RenderRingQueueCapacity = 32`，320 ms，约多占 92 KB 内存），同时保持麦克风采集队列为 `8` 帧（80 ms）以控制端到端延迟上限。
+  - 确保系统突发高负载或调度抖动期间，参考队列不会因满队丢旧帧反超麦克风时间线，彻底消除 `Degraded` 状态下 50% 配对/溢出自维持振荡循环，恢复后立即精准重新对齐。
+
 ## [1.1.1] - 2026-12-06
 
 ### 修复与优化
@@ -54,6 +62,7 @@
   - 覆盖切帧、QPC 对齐、设备防环路、配置向后兼容、管线故障安全与 DPDFNet2/8 流式推理的 31 项 xUnit 单元测试。
   - 支持 Self-Contained 单文件独立发布（Windows 11 x64）。
 
+[1.1.2]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/dsrkafuu/mini-aec-neon/releases/tag/v1.0.0

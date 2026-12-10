@@ -4,6 +4,14 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-11
+
+### Fixed
+
+- **Render Reference Skew Lock-In Under CPU Spikes**
+  - Expanded the AEC render loopback ring queue capacity from `8` frames (80 ms) to `32` frames (`RenderRingQueueCapacity = 32`, 320 ms, ~92 KB extra RAM) while keeping the microphone queue bounded at `8` frames (80 ms).
+  - Prevents the drop-oldest render queue from overflowing ahead of the microphone timeline during transient OS/CPU scheduling spikes, eliminating the self-sustaining 50% miss/overflow `Degraded` oscillation cycle and enabling immediate alignment recovery.
+
 ## [1.1.1] - 2026-12-06
 
 ### Fixed & Improved
@@ -54,6 +62,7 @@ Initial Windows 11 x64 release providing a windowless native system tray utility
   - 31 xUnit unit tests covering framing, QPC alignment, anti-loop checks, config backwards compatibility, pipeline fail-safe behavior, and DPDFNet2/8 streaming inference.
   - Self-contained single-file Windows 11 x64 publish support.
 
+[1.1.2]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/dsrkafuu/mini-aec-neon/releases/tag/v1.0.0

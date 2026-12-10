@@ -9,7 +9,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>MiniAec</AssemblyName>
     <RootNamespace>MiniAec</RootNamespace>
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
     <Product>MiniAEC Neon</Product>
     <Description>Windows 11 system tray acoustic echo cancellation and 48 kHz neural noise suppression</Description>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
