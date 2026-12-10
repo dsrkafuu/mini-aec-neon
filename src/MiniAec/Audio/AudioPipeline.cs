@@ -86,7 +86,7 @@ public sealed class AudioPipeline : IDisposable
         return StartBypassLocked(config, cts, micQueue);
       }
 
-      var renderQueue = new FrameRingQueue(AudioConstants.RingQueueCapacity, AudioConstants.RenderFrameSamples);
+      var renderQueue = new FrameRingQueue(AudioConstants.RenderRingQueueCapacity, AudioConstants.RenderFrameSamples);
       _renderQueue = renderQueue;
       return StartAecLocked(config, cts, micQueue, renderQueue);
     }

@@ -13,6 +13,7 @@ internal static class AudioConstants
   public const long MaximumSkew100Ns = 1_000_000L;
   public const int CaptureBufferPeriods = 3;
   public const int RingQueueCapacity = 8;
+  public const int RenderRingQueueCapacity = 32;
   public const int DegradedSkewMisses = 3;
   public const int MaxConsecutiveSkewMisses = 50;
   public const int HealthyRecoveryFrames = 10;

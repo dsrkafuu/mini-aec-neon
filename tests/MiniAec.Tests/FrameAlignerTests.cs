@@ -179,4 +179,65 @@ public sealed class FrameAlignerTests
     var fromMic = aligner.SelectRenderFrame(1_100_000L, micResetEpoch: true, renderOut, queue.TryPop);
     Assert.True(fromMic.ResetAec);
   }
+
+  [Theory]
+  [InlineData(20)]
+  [InlineData(50)]
+  public void RenderQueueCapacityPreventsSkewLimitCycleAfterProcessingStall(int stallFrames)
+  {
+    var micQueue = new FrameRingQueue(AudioConstants.RingQueueCapacity, AudioConstants.FrameSamples);
+    var renderQueue = new FrameRingQueue(AudioConstants.RenderRingQueueCapacity, AudioConstants.RenderFrameSamples);
+    var micFrame = new float[AudioConstants.FrameSamples];
+    var renderFrame = new float[AudioConstants.RenderFrameSamples];
+    var poppedMic = new float[AudioConstants.FrameSamples];
+    var renderOut = new float[AudioConstants.RenderFrameSamples];
+    var aligner = new FrameAligner(AudioConstants.RenderFrameSamples);
+
+    Assert.True(AudioConstants.RenderRingQueueCapacity > AudioConstants.RingQueueCapacity);
+
+    // Simulate a processing thread stall where both capture streams keep pushing synchronized 10 ms frames.
+    for (var i = 0; i < stallFrames; i++)
+    {
+      var qpc = 1_000_000L + i * AudioConstants.FrameDuration100Ns;
+      Array.Fill(micFrame, 0.2f);
+      Array.Fill(renderFrame, (i + 1) * 0.001f);
+      micQueue.Push(micFrame, qpc, i * AudioConstants.FrameSamples, false);
+      renderQueue.Push(renderFrame, qpc, i * AudioConstants.FrameSamples, false);
+    }
+
+    // Drain stall backlog first; every retained mic frame must pair immediately without degrading.
+    while (micQueue.TryPop(poppedMic, out var micQpc, out _, out var micReset))
+    {
+      var aligned = aligner.SelectRenderFrame(micQpc, micReset, renderOut, renderQueue.TryPop);
+      Assert.True(aligned.Paired);
+      Assert.False(aligned.Degraded);
+      Assert.False(aligned.SkewExceeded);
+    }
+
+    var overflowsAfterRecovery = renderQueue.Overflows;
+    if (stallFrames <= AudioConstants.RenderRingQueueCapacity)
+    {
+      Assert.Equal(0, overflowsAfterRecovery);
+    }
+
+    // Process 100 subsequent live frames; every frame must pair cleanly with zero further overflows.
+    for (var step = 0; step < 100; step++)
+    {
+      var i = stallFrames + step;
+      var qpc = 1_000_000L + i * AudioConstants.FrameDuration100Ns;
+      Array.Fill(renderFrame, (i + 1) * 0.001f);
+      micQueue.Push(micFrame, qpc, i * AudioConstants.FrameSamples, false);
+      renderQueue.Push(renderFrame, qpc, i * AudioConstants.FrameSamples, false);
+
+      while (micQueue.TryPop(poppedMic, out var micQpc, out _, out var micReset))
+      {
+        var aligned = aligner.SelectRenderFrame(micQpc, micReset, renderOut, renderQueue.TryPop);
+        Assert.True(aligned.Paired);
+        Assert.False(aligned.Degraded);
+        Assert.False(aligned.SkewExceeded);
+      }
+    }
+
+    Assert.Equal(overflowsAfterRecovery, renderQueue.Overflows);
+  }
 }
