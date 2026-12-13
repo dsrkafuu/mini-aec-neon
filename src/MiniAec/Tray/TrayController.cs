@@ -47,6 +47,11 @@ internal sealed class TrayController : IDisposable
   public void Run()
   {
     LoadInitialConfiguration();
+    try { StartupManager.RefreshPath(); }
+    catch (Exception error)
+    {
+      _logger.LogEvent("STARTUP", $"path_update_failed error=\"{error.Message}\"");
+    }
     RefreshInventoryAndApply();
     _host.RunMessageLoop();
   }

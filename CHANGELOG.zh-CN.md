@@ -4,6 +4,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.3] - 2026-12-13
+
+### 修复
+
+- 移动目录或更新带版本号的 EXE 后，从新位置启动一次即可更新已开启的开机自启路径。未开启或已关闭自启的用户保持原设置。
+
 ## [1.1.2] - 2026-12-11
 
 ### 修复
@@ -62,6 +68,7 @@
   - 覆盖切帧、QPC 对齐、设备防环路、配置向后兼容、管线故障安全与 DPDFNet2/8 流式推理的 31 项 xUnit 单元测试。
   - 支持 Self-Contained 单文件独立发布（Windows 11 x64）。
 
+[1.1.3]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0

@@ -4,6 +4,12 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.3] - 2026-12-13
+
+### Fixed
+
+- When you launch a moved or renamed MiniAEC executable, an existing **Start with Windows** entry now follows the new path. Startup stays off if you never enabled it or turned it off.
+
 ## [1.1.2] - 2026-12-11
 
 ### Fixed
@@ -62,6 +68,7 @@ Initial Windows 11 x64 release providing a windowless native system tray utility
   - 31 xUnit unit tests covering framing, QPC alignment, anti-loop checks, config backwards compatibility, pipeline fail-safe behavior, and DPDFNet2/8 streaming inference.
   - Self-contained single-file Windows 11 x64 publish support.
 
+[1.1.3]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.2...v1.1.3
 [1.1.2]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/dsrkafuu/mini-aec-neon/compare/v1.0.0...v1.1.0
