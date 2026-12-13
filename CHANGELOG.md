@@ -4,6 +4,12 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.4] - 2026-12-13
+
+### Changed
+
+- The single Windows x64 EXE now uses the installed .NET 10 Runtime. The .NET 10 Desktop Runtime also works. Both DPDFNet models, native audio and inference libraries, and tray icons remain bundled.
+
 ## [1.1.3] - 2026-12-13
 
 ### Fixed

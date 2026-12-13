@@ -25,7 +25,7 @@
 
 | 层级 | 选型 | 职责与说明 |
 | --- | --- | --- |
-| 运行时与构建 | `.NET 10`（`net10.0-windows10.0.22621.0`，`win-x64`） | 通过 `mise` 全局管理 SDK；发布采用 Self-Contained 单文件独立分发 |
+| 运行时与构建 | `.NET 10`（`net10.0-windows10.0.22621.0`，`win-x64`） | 通过 `mise` 全局管理 SDK。单文件 EXE 使用系统安装的 .NET 10 Runtime x64 |
 | 托盘与原生菜单 | 纯原生 Win32 托盘（`Shell_NotifyIconW` / `NOTIFYICON_VERSION_4`）+ 原生弹出菜单（`CreatePopupMenu` / `TrackPopupMenuEx`）+ `uxtheme` 浅/深色自适应 + `PerMonitorV2` 清单 | 零 WPF/WinForms 窗口层开销；按任务栏真实 DPI 像素尺寸 1:1 加载浅/深色矢量渲染 ICO，右键菜单采用 Windows 11 原生系统菜单样式与圆角 |
 | WASAPI 与热插拔 | `NAudio.Wasapi`（底层 COM 封装）+ `[LibraryImport("avrt.dll")]` | 直接调用 `MMDeviceEnumerator`、`AudioClient`、`AudioCaptureClient`、`AudioRenderClient` 与 `IMMNotificationClient`，获取原始 QPC 时间戳与 `AudioClientBufferFlags`；音频线程注册 MMCSS `"Pro Audio"` 优先级 |
 | AEC3 引擎 | `SoundFlow.Extensions.WebRtc.Apm`（通过 `IEchoCanceller` 隔离） | NuGet 预编译 WebRTC APM，日常构建零 C++ 工具链；Phase 0 优先验证帧级直接调用能力与 48 kHz 纯 AEC3 效果，若遇接口或版本阻塞可无缝替换为预编译 5 函数 C-ABI DLL，不影响上层引擎与 UI |
@@ -153,21 +153,21 @@ mini-aec-neon/
 mise exec -- dotnet build
 mise exec -- dotnet test
 
-# Self-Contained 单文件发布 (Windows 11 x64)
-mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# 发布依赖系统运行时的单文件 EXE (Windows 11 x64)
+./package-release.ps1 -Dotnet (mise which dotnet)
 ```
 
-> Phase 0 将同步验证单文件自包含发布模式下 `SoundFlow.Extensions.WebRtc.Apm` 内置原生 WebRTC DLL 的解包与加载行为。
+> Phase 0 将同步验证单文件发布模式下 `SoundFlow.Extensions.WebRtc.Apm` 内置原生 WebRTC DLL 的解包与加载行为。
 
 ## 7. 分阶段实施路线图
 
 - **Phase 0：环境与关键技术点验证（`.temp/` 内完成）**
   1. 通过 `mise` 安装 `.NET 10 SDK`。
-  2. 验证 `SoundFlow.Extensions.WebRtc.Apm` 的帧级 API 暴露方式、48 kHz 纯 AEC3 收敛效果，以及 Self-Contained 单文件下的原生 DLL 加载。
+  2. 验证 `SoundFlow.Extensions.WebRtc.Apm` 的帧级 API 暴露方式、48 kHz 纯 AEC3 收敛效果，以及 单文件发布时的原生 DLL 加载。
   3. 验证 `NAudio.Wasapi` 底层采集与渲染接口契约。
 - **Phase 1：核心音频引擎与单元测试**
   实现 `Audio/` 全套管线组件、`AppConfig` 与 `tests/MiniAec.Tests/`，并通过合成回声与管线测试。
 - **Phase 2：原生 Win32 托盘宿主与高清图标**
   实现 `PerMonitorV2` 多尺寸浅/深色图标生成与 1:1 `HICON` 加载、`Shell_NotifyIconW` 托盘、`TrackPopupMenuEx` 原生菜单、`MMDeviceNotificationClient` 热插拔防抖重连、单实例 `Mutex` 与开机自启。
-- **Phase 3：实机端到端验收与 Self-Contained 发布配置**
+- **Phase 3：实机端到端验收与单文件发布配置**
   完成 VB-CABLE 实机验收矩阵、`dotnet publish` 单文件打包流程及精简 README。

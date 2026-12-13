@@ -11,11 +11,12 @@ Physical Microphone + Physical Playback Loopback -> MiniAEC Neon (WebRTC AEC3 + 
 ## Prerequisites
 
 - Windows 11 x64 (22H2 / Build 22621 or later).
+- .NET 10 Runtime x64. The .NET 10 Desktop Runtime x64 also works.
 - Install and manage VB-CABLE from the [official VB-Audio website](https://vb-audio.com/Cable/) (MiniAEC does not bundle, download, install, or modify drivers, nor trigger system restarts).
 
 ## Quick Start
 
-1. Install VB-CABLE and launch MiniAEC Neon.
+1. Install VB-CABLE, save the single EXE in a permanent folder and launch MiniAEC Neon.
 2. Right-click the system tray icon and confirm your devices under `Input Microphone`, `Output Reference`, and `VB-CABLE Pairs` (system defaults and the first valid pair are detected automatically).
 3. Check `Enable AEC3` to turn on echo cancellation (unchecking switches to raw Bypass and disables post-stage denoising). While AEC3 is enabled, choose `Off`, `DPDFNet2 (48k, Balanced)`, or `DPDFNet8 (48k, High Quality)` under `Noise Suppression`, and verify the top item shows `Status: ONLINE`.
 4. Select `CABLE Output` as the microphone input in your recording or conferencing app (turn off the app's built-in AEC to avoid double processing).
@@ -36,12 +37,14 @@ Manage `.NET 10 SDK` via `mise` (e.g. `mise use -g dotnet@10`):
 mise exec -- dotnet build MiniAec.slnx
 mise exec -- dotnet test MiniAec.slnx
 
-# Publish self-contained single-file executable (win-x64)
-mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# Publish a single EXE using the installed .NET 10 runtime (win-x64)
+./package-release.ps1 -Dotnet (mise which dotnet)
 
 # Regenerate light/dark 9-size crisp tray icons from SVG
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.ps1
 ```
+
+The release script produces `src/MiniAec/bin/MiniAec-v<version>-win-x64.exe`. It bundles both ONNX models, the tray icons and the native audio and inference libraries.
 
 ## Documentation
 

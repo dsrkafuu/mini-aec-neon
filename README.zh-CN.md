@@ -11,11 +11,12 @@
 ## 使用前提
 
 - Windows 11 x64（22H2 / Build 22621 及以上）。
+- .NET 10 Runtime x64。已装 .NET 10 Desktop Runtime x64 也可直接运行。
 - 从 [VB-Audio 官方页面](https://vb-audio.com/Cable/) 自行安装并管理 VB-CABLE（MiniAEC 不捆绑、下载、安装或修改驱动，也不会发起系统重启）。
 
 ## 快速开始
 
-1. 安装官方 VB-CABLE 后启动 MiniAEC Neon。
+1. 安装官方 VB-CABLE 后，将单文件 EXE 放到固定目录并运行。
 2. 右键系统托盘图标，在 `Input Microphone`、`Output Reference` 与 `VB-CABLE Pairs` 中确认设备（默认项和首个有效 Pair 会自动识别）。
 3. 勾选 `Enable AEC3` 开启回声消除（取消勾选即为 Bypass 直通，同时关闭后级降噪）；开启 AEC3 后可在 `Noise Suppression` 中选择 `Off`、`DPDFNet2 (48k, Balanced)` 或 `DPDFNet8 (48k, High Quality)`，确认顶部状态显示 `Status: ONLINE`。
 4. 在录音或会议客户端中将输入设备设为 `CABLE Output`（建议关闭客户端自带回声消除以避免双重处理）。
@@ -36,12 +37,14 @@
 mise exec -- dotnet build MiniAec.slnx
 mise exec -- dotnet test MiniAec.slnx
 
-# Self-Contained 单文件发布 (win-x64)
-mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# 发布依赖系统 .NET 10 运行时的单文件 EXE (win-x64)
+./package-release.ps1 -Dotnet (mise which dotnet)
 
 # 从 SVG 重新生成浅/深色 9 尺寸高清托盘图标
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.ps1
 ```
+
+发布脚本生成 `src/MiniAec/bin/MiniAec-v<版本号>-win-x64.exe`，内嵌两套 ONNX 模型、托盘图标以及音频处理和推理所需的原生库。
 
 ## 技术文档
 

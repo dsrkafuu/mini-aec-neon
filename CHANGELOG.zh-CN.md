@@ -4,6 +4,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.4] - 2026-12-13
+
+### 变更
+
+- Windows x64 单文件 EXE 改用系统安装的 .NET 10 Runtime。已安装 .NET 10 Desktop Runtime 也可直接运行。两套 DPDFNet 模型、音频和推理原生库及托盘图标仍随 EXE 提供。
+
 ## [1.1.3] - 2026-12-13
 
 ### 修复

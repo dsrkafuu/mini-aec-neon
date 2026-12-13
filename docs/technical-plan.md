@@ -25,7 +25,7 @@ Physical Microphone + Physical Playback Loopback -> QPC Time Alignment -> WebRTC
 
 | Layer | Selection | Responsibility |
 | --- | --- | --- |
-| Runtime & Build | `.NET 10` (`net10.0-windows10.0.22621.0`, `win-x64`) | SDK managed globally via `mise`; distributed as a self-contained single-file executable |
+| Runtime & Build | `.NET 10` (`net10.0-windows10.0.22621.0`, `win-x64`) | `mise` manages the SDK globally. The single EXE uses the installed .NET 10 Runtime x64. |
 | Tray & Native Menus | Pure Win32 tray (`Shell_NotifyIconW` / `NOTIFYICON_VERSION_4`) + native popup menus (`CreatePopupMenu` / `TrackPopupMenuEx`) + `uxtheme` light/dark theming + `PerMonitorV2` manifest | Zero WPF/WinForms overhead; loads 1:1 DPI-matched light/dark ICO frames with native Windows 11 rounded menu styling |
 | WASAPI & Hot-Plug | `NAudio.Wasapi` (low-level COM wrappers) + `[LibraryImport("avrt.dll")]` | Direct access to `MMDeviceEnumerator`, `AudioClient`, `AudioCaptureClient`, `AudioRenderClient`, and `IMMNotificationClient` for raw QPC timestamps and `AudioClientBufferFlags`; registers audio threads with MMCSS `"Pro Audio"` |
 | AEC3 Engine | `SoundFlow.Extensions.WebRtc.Apm` (isolated behind `IEchoCanceller`) | Precompiled NuGet WebRTC APM requiring zero C++ toolchain for daily builds; replaceable via the `IEchoCanceller` boundary |
@@ -152,8 +152,8 @@ Manage `.NET 10 SDK` via `mise` (e.g. `mise use -g dotnet@10`):
 mise exec -- dotnet build
 mise exec -- dotnet test
 
-# Self-contained single-file publish (Windows 11 x64)
-mise exec -- dotnet publish src/MiniAec/MiniAec.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
+# Publish a framework-dependent single EXE (Windows 11 x64)
+./package-release.ps1 -Dotnet (mise which dotnet)
 ```
 
 ## 7. Implementation Roadmap
