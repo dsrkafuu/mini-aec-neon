@@ -5,6 +5,7 @@ namespace MiniAec.Tray;
 internal static class StartupManager
 {
   private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+  private const string ApprovedKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
   private const string ValueName = "MiniAec";
 
   private static string? ReadPath(RegistryKey? key) =>
@@ -27,12 +28,19 @@ internal static class StartupManager
   internal static bool Matches(string? path, string? executable) =>
     path is not null && string.Equals(path, executable, StringComparison.OrdinalIgnoreCase);
 
+  internal static bool IsApproved(RegistryKey? approvedKey) =>
+    approvedKey?.GetValue(ValueName) is not byte[] data || data.Length == 0 || (data[0] & 1) == 0;
+
+  internal static bool IsEnabled(RegistryKey? runKey, RegistryKey? approvedKey, string? executable) =>
+    Matches(ReadPath(runKey), executable) && IsApproved(approvedKey);
+
   public static bool IsEnabled()
   {
     try
     {
-      using var key = Registry.CurrentUser.OpenSubKey(RunKeyPath);
-      return Matches(ReadPath(key), Environment.ProcessPath);
+      using var runKey = Registry.CurrentUser.OpenSubKey(RunKeyPath);
+      using var approvedKey = Registry.CurrentUser.OpenSubKey(ApprovedKeyPath);
+      return IsEnabled(runKey, approvedKey, Environment.ProcessPath);
     }
     catch
     {
@@ -56,15 +64,26 @@ internal static class StartupManager
 
   public static void SetEnabled(bool enabled)
   {
-    using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
+    using var runKey = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
+    using var approvedKey = Registry.CurrentUser.OpenSubKey(ApprovedKeyPath, writable: true);
+    var executable = enabled
+      ? Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable path.")
+      : string.Empty;
+    SetEnabled(runKey, approvedKey, enabled, executable);
+  }
+
+  internal static void SetEnabled(RegistryKey runKey, RegistryKey? approvedKey, bool enabled, string executable)
+  {
     if (enabled)
     {
-      var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Missing executable path.");
-      key.SetValue(ValueName, $"\"{executable}\"", RegistryValueKind.String);
+      runKey.SetValue(ValueName, $"\"{executable}\"", RegistryValueKind.String);
+      if (!IsApproved(approvedKey))
+        approvedKey!.DeleteValue(ValueName, throwOnMissingValue: false);
     }
     else
     {
-      key.DeleteValue(ValueName, throwOnMissingValue: false);
+      runKey.DeleteValue(ValueName, throwOnMissingValue: false);
+      approvedKey?.DeleteValue(ValueName, throwOnMissingValue: false);
     }
   }
 }

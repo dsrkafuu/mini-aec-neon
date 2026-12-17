@@ -4,6 +4,14 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.5] - 2026-12-17
+
+### 修复
+
+- **识别并清理 Windows `StartupApproved` 启动项禁用状态**
+  - 检查开机自启状态时同步读取 `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`，避免在任务管理器、Windows 设置或启动项管理工具中被禁用后，托盘仍误显示为已开启。
+  - 在托盘重新开启（或关闭）开机自启时同步清除对应的 `StartupApproved\Run` 禁用标记，确保下次登录能正常自动启动。
+
 ## [1.1.4] - 2026-12-13
 
 ### 变更

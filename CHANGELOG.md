@@ -4,6 +4,14 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.5] - 2026-12-17
+
+### Fixed
+
+- **Windows `StartupApproved` Detection and Recovery**
+  - Check `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run` when determining whether **Start with Windows** is enabled, so startup items disabled in Task Manager, Windows Settings, or startup managers no longer appear enabled in the tray menu.
+  - Clear any disabled `StartupApproved\Run` override when re-enabling (or disabling) **Start with Windows** from the tray menu so autostart resumes reliably on next sign-in.
+
 ## [1.1.4] - 2026-12-13
 
 ### Changed
