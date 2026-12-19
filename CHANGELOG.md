@@ -4,6 +4,15 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.6] - 2026-12-19
+
+### Fixed
+
+- **Windows Audio Endpoint GUID Migration Recovery**
+  - Read Windows Audio Endpoint Builder's replaced endpoint ID history (`{4b416b7d-8501-40c1-acfd-97aa9bdc17c8},1`) when discovering active audio endpoints.
+  - Automatically migrate pinned microphone, output reference, and VB-CABLE pair IDs when Windows assigns a new endpoint GUID to the exact same device (for example after a USB audio driver or Windows update) and persist the updated ID to `config.json`, while preserving fail-safe rejection when no unique migration match exists.
+  - Resolve `DefaultMicrophone` and `DefaultRender` against the active physical endpoint lists to prevent transient enumeration mismatches.
+
 ## [1.1.5] - 2026-12-17
 
 ### Fixed

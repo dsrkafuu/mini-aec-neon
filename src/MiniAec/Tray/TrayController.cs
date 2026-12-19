@@ -122,21 +122,35 @@ internal sealed class TrayController : IDisposable
       return;
     }
 
-    ResolveDefaultsAndFallbacks();
-    ApplyCurrentSelection(persistIfValid: false, forceRestart: false);
+    var migrated = ResolveDefaultsAndFallbacks();
+    ApplyCurrentSelection(persistIfValid: migrated, forceRestart: false);
     UpdateTooltip();
   }
 
-  private void ResolveDefaultsAndFallbacks()
+  private bool ResolveDefaultsAndFallbacks()
   {
+    var migrated = false;
+
     if (_microphoneFollowsDefault)
     {
       _microphoneId = _inventory.DefaultMicrophone?.Id;
+    }
+    else if (DeviceCatalog.TryResolveMigratedEndpoint(_inventory.Microphones, _microphoneId, out var migratedMic))
+    {
+      _logger.LogEvent("DEVICES", $"migrated role=mic from=\"{_microphoneId}\" to=\"{migratedMic!.Id}\"");
+      _microphoneId = migratedMic.Id;
+      migrated = true;
     }
 
     if (_renderFollowsDefault)
     {
       _renderId = _inventory.DefaultRender?.Id;
+    }
+    else if (DeviceCatalog.TryResolveMigratedEndpoint(_inventory.Renders, _renderId, out var migratedRender))
+    {
+      _logger.LogEvent("DEVICES", $"migrated role=render from=\"{_renderId}\" to=\"{migratedRender!.Id}\"");
+      _renderId = migratedRender.Id;
+      migrated = true;
     }
 
     if (string.IsNullOrWhiteSpace(_cableInputId) || string.IsNullOrWhiteSpace(_cableOutputId))
@@ -148,6 +162,21 @@ internal sealed class TrayController : IDisposable
         _cableOutputId = firstPair.Recording.Id;
       }
     }
+    else if (DeviceCatalog.TryResolveMigratedCablePair(
+      _inventory.CablePairs,
+      _cableInputId,
+      _cableOutputId,
+      out var migratedPair))
+    {
+      _logger.LogEvent(
+        "DEVICES",
+        $"migrated role=cable inFrom=\"{_cableInputId}\" inTo=\"{migratedPair!.Playback.Id}\" outFrom=\"{_cableOutputId}\" outTo=\"{migratedPair.Recording.Id}\"");
+      _cableInputId = migratedPair.Playback.Id;
+      _cableOutputId = migratedPair.Recording.Id;
+      migrated = true;
+    }
+
+    return migrated;
   }
 
   private void ApplyCurrentSelection(bool persistIfValid, bool forceRestart)

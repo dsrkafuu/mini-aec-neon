@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using NAudio.CoreAudioApi;
 
 namespace MiniAec.Audio;
@@ -6,7 +7,8 @@ public sealed record AudioEndpointInfo(
   string Id,
   string FriendlyName,
   string DeviceFriendlyName,
-  bool IsActive);
+  bool IsActive,
+  IReadOnlyList<string>? PreviousIds = null);
 
 public sealed record VbCablePair(
   AudioEndpointInfo Playback,
@@ -22,6 +24,8 @@ public sealed record DeviceInventory(
 
 public static class DeviceCatalog
 {
+  private const string ReplacedEndpointIdsValueName = "{4b416b7d-8501-40c1-acfd-97aa9bdc17c8},1";
+
   public static bool IsVbAudioFamily(string? deviceFriendlyName) =>
     !string.IsNullOrWhiteSpace(deviceFriendlyName) &&
     deviceFriendlyName.Contains("VB-Audio", StringComparison.OrdinalIgnoreCase);
@@ -84,15 +88,121 @@ public static class DeviceCatalog
       .ToList();
 
     var validDefaultMic = defaultCapture is { IsActive: true } && !IsVbAudioFamily(defaultCapture.DeviceFriendlyName)
-      ? defaultCapture
+      ? physicalMicrophones.FirstOrDefault(ep => string.Equals(ep.Id, defaultCapture.Id, StringComparison.Ordinal))
       : null;
 
     var validDefaultRender = defaultRender is { IsActive: true } && !IsVbAudioFamily(defaultRender.DeviceFriendlyName)
-      ? defaultRender
+      ? physicalRenders.FirstOrDefault(ep => string.Equals(ep.Id, defaultRender.Id, StringComparison.Ordinal))
       : null;
 
     var cablePairs = PairVbCableEndpoints(renders, captures);
     return new DeviceInventory(validDefaultMic, validDefaultRender, physicalMicrophones, physicalRenders, cablePairs);
+  }
+
+  public static bool TryResolveMigratedEndpoint(
+    IReadOnlyList<AudioEndpointInfo> endpoints,
+    string? configuredId,
+    out AudioEndpointInfo? resolved)
+  {
+    resolved = null;
+    if (string.IsNullOrWhiteSpace(configuredId)
+      || endpoints.Any(ep => ep.IsActive && string.Equals(ep.Id, configuredId, StringComparison.Ordinal)))
+    {
+      return false;
+    }
+
+    AudioEndpointInfo? match = null;
+    foreach (var ep in endpoints)
+    {
+      if (!ep.IsActive || !HasPreviousId(ep, configuredId))
+      {
+        continue;
+      }
+
+      if (match is not null)
+      {
+        return false;
+      }
+
+      match = ep;
+    }
+
+    if (match is null)
+    {
+      return false;
+    }
+
+    resolved = match;
+    return true;
+  }
+
+  public static bool TryResolveMigratedCablePair(
+    IReadOnlyList<VbCablePair> pairs,
+    string? cableInputId,
+    string? cableOutputId,
+    out VbCablePair? resolved)
+  {
+    resolved = null;
+    if (string.IsNullOrWhiteSpace(cableInputId) || string.IsNullOrWhiteSpace(cableOutputId))
+    {
+      return false;
+    }
+
+    if (pairs.Any(p =>
+      string.Equals(p.Playback.Id, cableInputId, StringComparison.Ordinal)
+      && string.Equals(p.Recording.Id, cableOutputId, StringComparison.Ordinal)))
+    {
+      return false;
+    }
+
+    VbCablePair? match = null;
+    foreach (var pair in pairs)
+    {
+      var playbackMatches = MatchesCurrentOrPrevious(pair.Playback, cableInputId);
+      var recordingMatches = MatchesCurrentOrPrevious(pair.Recording, cableOutputId);
+      if (!playbackMatches || !recordingMatches)
+      {
+        continue;
+      }
+
+      if (match is not null)
+      {
+        return false;
+      }
+
+      match = pair;
+    }
+
+    if (match is null)
+    {
+      return false;
+    }
+
+    resolved = match;
+    return true;
+  }
+
+  private static bool MatchesCurrentOrPrevious(AudioEndpointInfo endpoint, string configuredId) =>
+    endpoint.IsActive
+    && (string.Equals(endpoint.Id, configuredId, StringComparison.Ordinal)
+      || HasPreviousId(endpoint, configuredId));
+
+  private static bool HasPreviousId(AudioEndpointInfo endpoint, string configuredId)
+  {
+    if (endpoint.PreviousIds is not { Count: > 0 })
+    {
+      return false;
+    }
+
+    foreach (var previousId in endpoint.PreviousIds)
+    {
+      if (string.Equals(previousId, configuredId, StringComparison.OrdinalIgnoreCase))
+      {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   public static string? ValidateSelection(
@@ -173,7 +283,7 @@ public static class DeviceCatalog
     {
       using (dev)
       {
-        list.Add(ToInfo(dev));
+        list.Add(ToInfo(dev, flow, includePreviousIds: true));
       }
     }
 
@@ -189,15 +299,49 @@ public static class DeviceCatalog
 
     using (device)
     {
-      return ToInfo(device);
+      return ToInfo(device, flow, includePreviousIds: false);
     }
   }
 
-  private static AudioEndpointInfo ToInfo(MMDevice device) => new(
+  private static AudioEndpointInfo ToInfo(MMDevice device, DataFlow flow, bool includePreviousIds) => new(
     device.ID,
     SafeRead(() => device.FriendlyName, device.ID),
     SafeRead(() => device.DeviceFriendlyName, string.Empty),
-    device.State == DeviceState.Active);
+    device.State == DeviceState.Active,
+    includePreviousIds ? ReadPreviousEndpointIds(flow, device.ID) : null);
+
+  private static IReadOnlyList<string>? ReadPreviousEndpointIds(DataFlow flow, string endpointId)
+  {
+    try
+    {
+      var dot = endpointId.LastIndexOf('.');
+      if (dot < 0 || dot + 1 >= endpointId.Length)
+      {
+        return null;
+      }
+
+      var guidPart = endpointId[(dot + 1)..];
+      if (guidPart.Length < 3 || guidPart[0] != '{' || guidPart[^1] != '}')
+      {
+        return null;
+      }
+
+      var flowSubKey = flow == DataFlow.Capture ? "Capture" : "Render";
+      var keyPath = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\{flowSubKey}\{guidPart}\Properties";
+      using var key = Registry.LocalMachine.OpenSubKey(keyPath, writable: false);
+      if (key?.GetValue(ReplacedEndpointIdsValueName) is not string[] rawIds || rawIds.Length == 0)
+      {
+        return null;
+      }
+
+      var ids = rawIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToArray();
+      return ids.Length > 0 ? ids : null;
+    }
+    catch
+    {
+      return null;
+    }
+  }
 
   private static string SafeRead(Func<string> getter, string fallback)
   {

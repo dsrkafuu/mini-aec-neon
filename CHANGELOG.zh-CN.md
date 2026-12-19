@@ -4,6 +4,15 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.6] - 2026-12-19
+
+### 修复
+
+- **自动跟随 Windows 音频端点 GUID 迁移**
+  - 枚举活跃音频端点时读取 Windows Audio Endpoint Builder 记录的替换端点历史（`{4b416b7d-8501-40c1-acfd-97aa9bdc17c8},1`）。
+  - 当系统更新或驱动刷新导致已固定的麦克风、输出参考或 VB-CABLE 配对生成新端点 GUID 时，在唯一匹配同一设备的前提下自动迁移并持久化新 ID 到 `config.json`，修复状态变为 `ERROR` 且输入设备未选中的问题；无唯一匹配时仍保持 fail-safe 报错、不静默切换设备。
+  - 从活跃物理端点列表中解析 `DefaultMicrophone` 与 `DefaultRender`，消除枚举瞬间的默认设备不一致。
+
 ## [1.1.5] - 2026-12-17
 
 ### 修复
