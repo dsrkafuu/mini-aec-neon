@@ -44,7 +44,7 @@ mise exec -- dotnet test MiniAec.slnx
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.ps1
 ```
 
-发布脚本生成 `src/MiniAec/bin/MiniAec-v<版本号>-win-x64.exe`，内嵌两套 ONNX 模型、托盘图标以及音频处理和推理所需的原生库。
+发布脚本生成 `src/MiniAec/bin/MiniAec-v<版本号>-win-x64.exe`，内嵌两套 ONNX 模型、托盘图标以及音频处理和推理所需的原生库。每次启动后，MiniAEC 在首次使用各原生库时校验 `%LocalAppData%\MiniAec\native\` 下的 DLL，缺失或内容不匹配时从 EXE 重新释放。
 
 ## 技术文档
 

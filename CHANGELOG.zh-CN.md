@@ -4,6 +4,12 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.7] - 2026-12-30
+
+### 修复
+
+- 单文件 EXE 按需将音频原生库校验并释放到 `%LocalAppData%\MiniAec\native\`，避免清理临时目录后开启 AEC3 或降噪时出现 DLL 加载错误。
+
 ## [1.1.6] - 2026-12-19
 
 ### 修复

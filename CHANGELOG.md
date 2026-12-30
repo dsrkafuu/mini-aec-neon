@@ -4,6 +4,12 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.1.7] - 2026-12-30
+
+### Fixed
+
+- The single EXE now verifies and extracts native audio libraries on demand to `%LocalAppData%\MiniAec\native\` so clearing the temporary folder no longer breaks AEC3 or denoising.
+
 ## [1.1.6] - 2026-12-19
 
 ### Fixed

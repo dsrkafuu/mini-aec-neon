@@ -6,14 +6,13 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>MiniAec</AssemblyName>
     <RootNamespace>MiniAec</RootNamespace>
-    <Version>1.1.6</Version>
+    <Version>1.1.7</Version>
     <Product>MiniAEC Neon</Product>
     <Description>Windows 11 system tray acoustic echo cancellation and 48 kHz neural noise suppression</Description>
     <ApplicationIcon>Assets\icon.ico</ApplicationIcon>
@@ -36,5 +35,19 @@
     <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.3" />
     <PackageReference Include="SoundFlow.Extensions.WebRtc.Apm" Version="1.4.2" />
   </ItemGroup>
+
+  <!-- Embed RID-specific DLLs as resources so the single-file host never extracts them to TEMP. -->
+  <Target Name="EmbedNativeLibraries" BeforeTargets="AssignTargetPaths" DependsOnTargets="ResolvePackageAssets">
+    <ItemGroup>
+      <EmbeddedResource Include="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.Extension)' == '.dll'"
+                        LogicalName="MiniAec.Native.%(NativeCopyLocalItems.Filename)%(NativeCopyLocalItems.Extension)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="ExcludeEmbeddedLibrariesFromPublish" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(NativeCopyLocalItems)" Condition="'%(NativeCopyLocalItems.Extension)' == '.dll'" />
+    </ItemGroup>
+  </Target>
 
 </Project>

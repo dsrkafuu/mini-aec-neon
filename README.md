@@ -44,7 +44,7 @@ mise exec -- dotnet test MiniAec.slnx
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tools\generate-icons.ps1
 ```
 
-The release script produces `src/MiniAec/bin/MiniAec-v<version>-win-x64.exe`. It bundles both ONNX models, the tray icons and the native audio and inference libraries.
+The release script produces `src/MiniAec/bin/MiniAec-v<version>-win-x64.exe`. It bundles both ONNX models, the tray icons and the native audio and inference libraries. On first use in each session, MiniAEC verifies each DLL in `%LocalAppData%\MiniAec\native\` and restores missing or mismatched files from the EXE.
 
 ## Documentation
 

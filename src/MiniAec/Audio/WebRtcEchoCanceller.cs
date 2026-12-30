@@ -21,6 +21,7 @@ public sealed class WebRtcEchoCanceller : IEchoCanceller
       throw new ArgumentOutOfRangeException(nameof(renderChannels), "Render channels must be 1 or 2.");
     }
 
+    NativeLibraries.Load("webrtc-apm.dll");
     _renderChannels = renderChannels;
     _renderStreamConfig = new StreamConfig(AudioConstants.SampleRateHz, renderChannels);
     _captureStreamConfig = new StreamConfig(AudioConstants.SampleRateHz, AudioConstants.Channels);

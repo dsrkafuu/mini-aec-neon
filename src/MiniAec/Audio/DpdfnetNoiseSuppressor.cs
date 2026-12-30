@@ -31,6 +31,9 @@ public sealed class DpdfnetNoiseSuppressor : INoiseSuppressor
       throw new FileNotFoundException($"DPDFNet ONNX model not found: {modelPath}", modelPath);
     }
 
+    // Load the runtime first so Sherpa resolves its native dependency from the verified cache.
+    NativeLibraries.Load("onnxruntime.dll");
+    NativeLibraries.Load("sherpa-onnx-c-api.dll");
     var config = new OnlineSpeechDenoiserConfig();
     config.Model.Dpdfnet.Model = modelPath;
     config.Model.Dpdfnet.AttenuationLimitDb = 0.0f;
